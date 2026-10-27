@@ -24,7 +24,7 @@ var readmes = []string{"README.md", "README.ko.md", "README.ja.md", "README.zh-C
 // reader looks up rather than reads moved here, in English only, so that five
 // languages carry one short page instead of five long ones. They are still
 // places a reader copies a command from, so every surface gate reads them.
-var detailDocs = []string{"docs/measurement.md", "docs/commands.md", "docs/publish.md", "docs/install.md"}
+var detailDocs = []string{"docs/measurement.md", "docs/commands.md", "docs/publish.md", "docs/install.md", "docs/engines.md"}
 
 func repoFile(t *testing.T, rel string) string {
 	t.Helper()

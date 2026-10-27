@@ -39,7 +39,7 @@ and WSL2 runs the Linux binary for the full view. GPU rows come from
 
 | | |
 | --- | --- |
-| Servers | llama-server (upstream llama.cpp), ik_llama.cpp, any server that answers `/props` with an `engine` object |
+| Servers | llama-server, ik_llama.cpp, Ollama, vLLM and more; the full list and what each one gets is in [engines.md](engines.md) |
 | Linux | primary target, x86_64 and arm64, full `/proc` view |
 | macOS | builds and runs; attach with `--url`; no `/proc` view, so memory and fault rows are `?` |
 | Windows | own binary; discovery and the `nvidia-smi` GPU view work as they do elsewhere, so `--url` is only for a server discovery does not probe; no `/proc` view, so memory and fault rows are `?`; WSL2 runs the Linux binary for the full view |
