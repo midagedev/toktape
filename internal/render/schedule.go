@@ -375,6 +375,92 @@ func (s Schedule) Frame(i int) Frame {
 	return f
 }
 
+// posterFrame is the one frame WithPoster inserts in front of the schedule,
+// zero when the clip has no poster.
+//
+// It is the clip time of frame index 1, computed the way Frame and WithPoster
+// compute every frame time — time.Duration(i) * Second / FPS — rather than by
+// adding a frame's duration as a float or by repeating the truncated
+// Second/FPS. At 30 fps that division is 33333333ns, and three such additions
+// are a nanosecond short of 100ms (see WithPoster). One frame does not
+// accumulate, but it still has to be that same expression or a clip time
+// computed here sits a nanosecond off Frame's own clock.
+func (s Schedule) posterFrame() time.Duration {
+	if !s.poster || s.FPS <= 0 {
+		return 0
+	}
+	return time.Duration(1) * time.Second / time.Duration(s.FPS)
+}
+
+// ClipOf is the clip time at which the streaming phase draws run, and false
+// when run is before the window the clip opens on.
+//
+// It is the inverse of Frame's stream-phase mapping, poster included. A 1:1
+// stream is subtraction — Frame places the run instant at the phase start
+// plus the time since RunFrom — and a clip whose length was named with
+// --duration is a ratio, the run scaled into whatever the holds left of the
+// phase. Subtraction on that second kind lands a token in a different frame
+// from the one that draws it (the listening prototype did exactly that, and
+// only a 1:1 clip hid it). Sound is placed with ClipOf so it cannot drift
+// from the picture on its own.
+//
+// A run instant past RunEnd has nowhere left to go: Frame clamps a 1:1 cut
+// to RunEnd, and the ratio reaches RunEnd as the phase ends. The part-frame
+// the schedule adds past the run stays with that last instant. The card then
+// holds it; the stream does not play a later one.
+func (s Schedule) ClipOf(run time.Duration) (time.Duration, bool) {
+	if run < s.RunFrom {
+		return 0, false
+	}
+	span := s.RunEnd - s.RunFrom
+	var at time.Duration
+	if s.oneToOne || span <= 0 {
+		if run > s.RunEnd {
+			run = s.RunEnd
+		}
+		at = s.Open + s.Intro + (run - s.RunFrom)
+	} else {
+		p := float64(run-s.RunFrom) / float64(span)
+		if p > 1 {
+			p = 1
+		}
+		at = s.Open + s.Intro + time.Duration(p*float64(s.Stream))
+	}
+	return at + s.posterFrame(), true
+}
+
+// clipEpoch is the fraction of a frame that integer nanoseconds drop, in seconds.
+//
+// A frame time is time.Duration(i) * Second / FPS. At 30 fps that is
+// 33333333ns, a third of a nanosecond short of 1/30. The picture holds the
+// frame for 1/FPS, and 48000/FPS is a whole number of samples, so the true
+// frame starts on a sample. int(t*SampleRate) of the truncated Duration
+// starts one sample earlier — every event an integer number of samples after
+// the poster, which is the send and anything a whole number of seconds after
+// it, lands on the sample before the one the frame holds. Soundtrack adds
+// clipEpoch back when it turns a clip time into a sample index. ClipOf itself
+// stays on Frame's clock, which is the clock the inverse test measures.
+//
+// Zero without a poster: nothing was truncated in front of the schedule, and
+// adding 1/FPS would move every event onto the wrong sample.
+func (s Schedule) clipEpoch() float64 {
+	if !s.poster || s.FPS <= 0 {
+		return 0
+	}
+	return 1/float64(s.FPS) - s.posterFrame().Seconds()
+}
+
+// CardClip is the clip time the result card begins.
+//
+// It is Open+Intro+Stream on the schedule's own clock, shifted by the
+// poster's frame. The picture cuts to the card at this instant (Frame's
+// switch) and the soundtrack cuts with it — the token layer stops and the
+// rate envelope lets go — so the two cannot be derived separately and come
+// apart by a frame.
+func (s Schedule) CardClip() time.Duration {
+	return s.Open + s.Intro + s.Stream + s.posterFrame()
+}
+
 // Frames returns every frame of the schedule in order.
 func (s Schedule) Frames() []Frame {
 	out := make([]Frame, s.Count)

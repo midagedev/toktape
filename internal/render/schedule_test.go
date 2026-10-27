@@ -505,6 +505,90 @@ func TestRunFromReadsTheFirstToken(t *testing.T) {
 	}
 }
 
+// TestClipOfInvertsFrame: ClipOf is the inverse of Frame's stream-phase
+// mapping, so a sound placed at a token's run time lands in the frame that
+// draws it. Within one frame, not to the nanosecond: the end of a 1:1 stream
+// clamps At to RunEnd while the phase runs a part-frame long, and a compressed
+// stream rounds through float64.
+//
+// FAIL-first: the prototype mapped run time by subtraction (stream start +
+// run − RunFrom). That is exact when the stream is the run, and it is not
+// when --duration scales the phase — the compressed case below is the one
+// that has to fail on that mapping.
+func TestClipOfInvertsFrame(t *testing.T) {
+	cases := []struct {
+		name                 string
+		runFrom, runEnd, dur time.Duration
+		open                 bool
+		poster               bool
+	}{
+		{"1:1", 0, 8 * time.Second, 0, false, true},
+		{"duration compressed", 0, 20 * time.Second, 4 * time.Second, false, true},
+		{"no poster", 0, 8 * time.Second, 0, false, false},
+		{"cold open", 0, 8 * time.Second, 0, true, true},
+		{"prefill-lead window", 5 * time.Second, 15 * time.Second, 0, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSchedule(tc.runFrom, tc.runEnd, DefaultFPS, tc.dur, tc.open)
+			if tc.poster {
+				s = s.WithPoster()
+			}
+			if _, ok := s.ClipOf(s.RunFrom - time.Millisecond); ok {
+				t.Errorf("ClipOf(%v) is in the clip; a run instant before RunFrom is not", s.RunFrom-time.Millisecond)
+			}
+			frame := time.Second / time.Duration(s.FPS)
+			checked := 0
+			for i := 0; i < s.Count; i++ {
+				f, ok := streamPhaseFrame(s, i)
+				if !ok {
+					continue
+				}
+				checked++
+				got, ok := s.ClipOf(f.At)
+				if !ok {
+					t.Errorf("frame %d is cut at run %v and ClipOf says it is not in the clip", i, f.At)
+					continue
+				}
+				dt := got - f.Clip
+				if dt < 0 {
+					dt = -dt
+				}
+				if dt > frame {
+					t.Errorf("frame %d: run %v is clip %v, ClipOf = %v, off by %v (one frame is %v)",
+						i, f.At, f.Clip, got, dt, frame)
+				}
+			}
+			if checked == 0 {
+				t.Fatal("no stream-phase frame; the case tests nothing")
+			}
+		})
+	}
+}
+
+// streamPhaseFrame reports frame i when it is in the streaming phase: not the
+// poster, the cold open, the intro or the card. The phase test reads the same
+// index arithmetic Frame does, so a frame Frame calls a stream frame is one
+// here too.
+func streamPhaseFrame(s Schedule, i int) (Frame, bool) {
+	f := s.Frame(i)
+	if f.InOpen || f.Mode != tui.ModeLive || s.Stream <= 0 {
+		return Frame{}, false
+	}
+	at := f.Clip
+	if s.poster {
+		if i == 0 {
+			return Frame{}, false
+		}
+		at = time.Duration(i-1) * time.Second / time.Duration(s.FPS)
+	}
+	start := s.Open + s.Intro
+	if at < start || at >= start+s.Stream {
+		return Frame{}, false
+	}
+	return f, true
+}
+
 // TestWindowedExplicitDurationStaysInTheWindow: --duration and a window are
 // both allowed and compose the only way they can — the ratio path replays the
 // window, not the run. A clip that named ten seconds and replayed the cut
