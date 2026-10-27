@@ -135,6 +135,13 @@ type Options struct {
 	// figures at its end. The cost is a one-frame flash of the ending each
 	// time a GIF loops, and this is the way out for a caller who minds it.
 	NoPoster bool
+	// Mute leaves the mp4 without its soundtrack.
+	//
+	// Sound is the default because a shared mp4 is watched with sound on, and
+	// a silent one reads as a moving screenshot (user, 2026-10-24/27). Mute is
+	// how the X/README silent clip is made: the same pictures, nothing to hear.
+	// GIF, cast and PNG frames have no soundtrack and ignore it.
+	Mute bool
 	// Timestamp is the asciicast header's recording time. Zero uses the run's
 	// own start time, which keeps the header reproducible.
 	Timestamp time.Time

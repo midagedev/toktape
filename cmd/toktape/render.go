@@ -39,6 +39,7 @@ a GIF is written next to the tape.
 Flags:
   --gif FILE       write an animated GIF
   --mp4 FILE       write an H.264 mp4 (needs ffmpeg on PATH)
+  --mute           mp4 without the soundtrack
   --cast FILE      write an asciicast v2 recording
   --frames DIR     write the PNG frame sequence into DIR (20 px cells — see Canvas)
   --font-size N    cell height in pixels for every raster output (default 13 for
@@ -128,6 +129,7 @@ type renderFlags struct {
 	duration *time.Duration
 	coldOpen *bool
 	noPoster *bool
+	mute     *bool
 	lead     *time.Duration
 	fps      *int
 	size     *string
@@ -145,6 +147,7 @@ func declareRenderFlags(fs *flag.FlagSet) *renderFlags {
 		duration: fs.Duration("duration", 0, "length of the clip (default: derived from the run)"),
 		coldOpen: fs.Bool("open", false, "open on a shell prompt with the command being typed"),
 		noPoster: fs.Bool("no-poster", false, "do not put the result on the clip's first frame"),
+		mute:     fs.Bool("mute", false, "mp4 without the soundtrack"),
 		lead:     fs.Duration("prefill-lead", 0, "open this long before the first token instead of at the run's start"),
 		fps:      fs.Int("fps", render.DefaultFPS, "frame rate"),
 		size:     fs.String("size", "", "terminal size in cells, e.g. 120x36"),
@@ -152,6 +155,11 @@ func declareRenderFlags(fs *flag.FlagSet) *renderFlags {
 		outDir:   fs.String("out", defaultRunsDir(), "directory to take the newest run from"),
 	}
 }
+
+// encodeMP4 writes the mp4. A test replaces it to see the Options the verb
+// assembled — the same kind of seam pinCollectors is for the record verb —
+// without rendering a clip to find out whether a flag arrived.
+var encodeMP4 = render.MP4
 
 // runRender turns a tape into the clip you post.
 //
@@ -165,7 +173,7 @@ func runRender(c *cli, args []string) int {
 	fs := newFlagSet("render")
 	f := declareRenderFlags(fs)
 	gifOut, mp4Out, castOut, framesTo := f.gifOut, f.mp4Out, f.castOut, f.framesTo
-	duration, coldOpen, noPoster, lead := f.duration, f.coldOpen, f.noPoster, f.lead
+	duration, coldOpen, noPoster, mute, lead := f.duration, f.coldOpen, f.noPoster, f.mute, f.lead
 	fps, size, outDir := f.fps, f.size, f.outDir
 	files, err := parseArgs(fs, args)
 	if err != nil {
@@ -192,6 +200,7 @@ func runRender(c *cli, args []string) int {
 		Duration:    *duration,
 		ColdOpen:    *coldOpen,
 		NoPoster:    *noPoster,
+		Mute:        *mute,
 		PrefillLead: *lead,
 		FontSize:    *f.fontSize,
 	}
@@ -283,7 +292,7 @@ func runRender(c *cli, args []string) int {
 		fmt.Fprint(c.stdout, artifactLine("GIF", fmt.Sprintf("%s (%s)", tildePath(*gifOut), canvasNote(opts, false))))
 	}
 	if *mp4Out != "" {
-		if err := render.MP4(tp, opts, *mp4Out); err != nil {
+		if err := encodeMP4(tp, opts, *mp4Out); err != nil {
 			// A missing encoder is the environment's answer, not the user's
 			// mistake, and it is the one failure a wrapper retries differently.
 			if errors.Is(err, osexec.ErrNotFound) {

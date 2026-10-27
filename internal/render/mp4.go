@@ -46,17 +46,41 @@ func MP4(tp *tape.Tape, opts Options, out string) error {
 		return fmt.Errorf("render: mp4: the schedule produced no frames")
 	}
 
+	// The WAV lives next to the frames, in the scratch directory this function
+	// removes. A soundtrack left beside the mp4 would be a second artifact
+	// nobody asked for. Mute skips it: the X/README clip is the same pictures
+	// with nothing to hear (Options.Mute).
+	wav := filepath.Join(dir, "soundtrack.wav")
+	if !o.Mute {
+		samples, err := Soundtrack(tp, o)
+		if err != nil {
+			return err
+		}
+		if err := writeWAV(wav, samples); err != nil {
+			return err
+		}
+	}
+
 	// yuv420p is what a browser and a phone will play; it needs even frame
 	// dimensions, which rasteriser.bounds guarantees.
+	//
+	// The audio is a second input, mapped explicitly. -shortest is not used:
+	// the WAV was built to Count frames of 1/FPS, the same length as the
+	// picture, and -shortest would hide a drift instead of letting it show.
 	args := []string{
 		"-y",
 		"-framerate", strconv.Itoa(o.FPS),
 		"-i", filepath.Join(dir, FramePattern),
+	}
+	if !o.Mute {
+		args = append(args, "-i", wav, "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "160k")
+	}
+	args = append(args,
 		"-c:v", "libx264",
 		"-pix_fmt", "yuv420p",
 		"-crf", strconv.Itoa(CRF),
 		out,
-	}
+	)
 	cmd := exec.Command(bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

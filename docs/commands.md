@@ -67,7 +67,9 @@ duckdb -c "select tag, decode_tok_s from read_csv('~/.toktape/runs/runs.tsv')"
 A clip renders from the tape, never a screen recording, and plays at 1:1 —
 nothing is compressed unless you ask, because a clip that sped a run up would
 be lying about the one number the page is about. `--prefill-lead 3s` opens it
-just before the first token:
+just before the first token. An mp4 carries a soundtrack made from the tape:
+ticks you can count on a slow run, a texture on a fast one, a chime at each
+stream's first token, and a chord on the card. `--mute` drops it.
 
 ```sh
 toktape render ~/.toktape/runs/<id>.toktape

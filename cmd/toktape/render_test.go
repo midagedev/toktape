@@ -186,6 +186,48 @@ func TestRenderVerbWithoutFFmpeg(t *testing.T) {
 	}
 }
 
+// TestMuteReachesRenderOptions: --mute arrives on the Options the mp4 encoder
+// is called with, and the default does not. Blocks a flag that parses and is
+// then dropped, which would ship a soundtrack on the clip that asked to be
+// silent.
+func TestMuteReachesRenderOptions(t *testing.T) {
+	dir := t.TempDir()
+	tapePath := writeExampleTape(t, dir)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"default is sound", nil, false},
+		{"--mute", []string{"--mute"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got render.Options
+			var called bool
+			prev := encodeMP4
+			encodeMP4 = func(_ *tape.Tape, opts render.Options, _ string) error {
+				got = opts
+				called = true
+				return nil
+			}
+			t.Cleanup(func() { encodeMP4 = prev })
+
+			args := append([]string{"render", tapePath, "--mp4", filepath.Join(dir, "clip.mp4")}, tc.args...)
+			args = append(args, shortClip...)
+			code, _, errOut := exec(t, args...)
+			if code != exitOK {
+				t.Fatalf("exit %d, stderr %q", code, errOut)
+			}
+			if !called {
+				t.Fatal("the mp4 encoder was not called")
+			}
+			if got.Mute != tc.want {
+				t.Errorf("Options.Mute = %v, want %v", got.Mute, tc.want)
+			}
+		})
+	}
+}
+
 func TestRenderVerbUsageErrors(t *testing.T) {
 	dir := t.TempDir()
 	tapePath := writeExampleTape(t, dir)

@@ -1,9 +1,12 @@
 package render
 
 import (
+	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +55,97 @@ func TestMP4LeavesNoFramesBehind(t *testing.T) {
 		}
 		t.Errorf("the output directory holds %v, want only the mp4", names)
 	}
+}
+
+// TestMP4Soundtrack: the default mp4 has one AAC stereo stream at the
+// soundtrack's rate, and its length matches the picture. Mute has no audio
+// stream. Blocks a video-only mp4 shipping as the default, a muted render
+// that still muxes the WAV, and -shortest hiding a length drift.
+func TestMP4Soundtrack(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is not on PATH")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe is not on PATH")
+	}
+	// A short clip on the smallest grid: the assertion is the streams, and a
+	// full 1920×1080 example render would only make the probe wait.
+	opts := Options{FPS: 30, Duration: time.Second, FontSize: 10, Width: tui.MinWidth, Height: tui.MinHeight}
+	tp := tui.ExampleTape()
+
+	t.Run("default", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "clip.mp4")
+		if err := MP4(tp, opts, out); err != nil {
+			t.Fatal(err)
+		}
+		streams := probeStreams(t, out)
+		audio := 0
+		var vDur, aDur float64
+		var haveV, haveA bool
+		for _, s := range streams {
+			switch s.CodecType {
+			case "audio":
+				audio++
+				if s.CodecName != "aac" || s.SampleRate != "48000" || s.Channels != 2 {
+					t.Errorf("audio stream = %s %s Hz %d ch, want aac 48000 Hz 2 ch",
+						s.CodecName, s.SampleRate, s.Channels)
+				}
+				if d, err := strconv.ParseFloat(s.Duration, 64); err == nil {
+					aDur, haveA = d, true
+				}
+			case "video":
+				if d, err := strconv.ParseFloat(s.Duration, 64); err == nil {
+					vDur, haveV = d, true
+				}
+			}
+		}
+		if audio != 1 {
+			t.Fatalf("%d audio streams, want 1", audio)
+		}
+		if !haveV || !haveA {
+			t.Fatalf("durations video %v audio %v, want both", haveV, haveA)
+		}
+		if math.Abs(vDur-aDur) >= 0.1 {
+			t.Errorf("video %.3fs and audio %.3fs differ by %.3fs", vDur, aDur, math.Abs(vDur-aDur))
+		}
+	})
+
+	t.Run("mute", func(t *testing.T) {
+		opts := opts
+		opts.Mute = true
+		out := filepath.Join(t.TempDir(), "clip.mp4")
+		if err := MP4(tp, opts, out); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range probeStreams(t, out) {
+			if s.CodecType == "audio" {
+				t.Fatalf("muted mp4 has an audio stream (%s)", s.CodecName)
+			}
+		}
+	})
+}
+
+type probedStream struct {
+	CodecType  string `json:"codec_type"`
+	CodecName  string `json:"codec_name"`
+	SampleRate string `json:"sample_rate"`
+	Channels   int    `json:"channels"`
+	Duration   string `json:"duration"`
+}
+
+func probeStreams(t *testing.T, path string) []probedStream {
+	t.Helper()
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_streams", "-of", "json", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	var got struct {
+		Streams []probedStream `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("ffprobe json: %v\n%s", err, out)
+	}
+	return got.Streams
 }
 
 func TestWithAggReportsAMissingBinaryClearly(t *testing.T) {
