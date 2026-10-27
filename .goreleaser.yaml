@@ -102,47 +102,48 @@ release:
   # reasonable record and a poor introduction, so the header says what a reader
   # has to know before reading it. Rewrite it per release; it is not a template.
   header: |
-    **Images go in.** `toktape record --image photo.png` sends a PNG,
-    JPEG or WebP with the prompt as an OpenAI content part, and
-    `--image builtin` sends a 640×480 test image, so a vision run needs no
-    file of your own. A prompts file takes an `images` key per line. The
-    card adds an Image row (`1 × 640×480 PNG (builtin) · prefill includes
-    it`), and the tape stores each image as a reference (name, size,
-    digest), never its bytes. A server whose `/props` says it takes no
-    images is refused before the run; for llama-server, the message names
-    `--mmproj`. The PNG card has no Image row yet.
+    **The mp4 has sound.** `toktape render --mp4` now writes a stereo
+    soundtrack made from the tape itself, with no sample files. On a slow
+    run each token is a tick you can count. Past about 60 tok/s the ticks
+    become a texture that gets brighter with the rate, and a stall goes
+    quiet. Each stream's first token rings a chime, and the card lands
+    with a chord. The sound sits on the same schedule as the frames, so
+    `--duration`, `--open` and `--prefill-lead` keep it in step with the
+    picture. `--mute` gives the silent clip, for X, where a short silent
+    mp4 loops like a GIF. GIF, cast and frames are unchanged. The hub's
+    Download mp4 is still silent.
 
-    **RIG names the card the server used.** On a host with several GPUs,
-    the card listed all of them even when the server ran on one. The rig
-    line now lists the GPUs the server's own process held memory on, then
-    how many sat idle (`RTX A6000 48G · +1 idle`), and the hub files the
-    run under that card. A tape with no per-process GPU reading keeps the
-    host's full list.
+    **Embedding models.** `toktape embed` records an embedding model over
+    `/v1/embeddings`, or llama-server's own `/embedding` with
+    `--api llama`. With no `--inputs` it sends a built-in search set: 20
+    Korean and English documents in 5 topics and 6 queries. The screen
+    shows inputs as they land, vector strips, the queries' top-k and the
+    topic clusters. `toktape play a.tape --against b.tape` and
+    `toktape compare a.tape b.tape` give each input's cosine to the same
+    input in another tape. `publish` and `share` take embedding tapes, and
+    the PNG card has an embedding layout (request p50, recall@1).
+    `render` refuses an embedding tape and points to `toktape card`.
 
-    **A publish from a script never hangs.** A first publish run over ssh
-    with no input but a controlling terminal in the background opened
-    the terminal to ask, took SIGTTIN and stopped; a stopped process does
-    not hear `timeout`. toktape now asks only when it holds the terminal's
-    foreground, and otherwise refuses at once with "no terminal to
-    confirm on" and the `--yes` hint. The clipboard's terminal write has
-    the same guard.
+    **The hub shows memory.** A run page now prints the card's MEMORY
+    figures (GPU used of total, host RSS). A model larger than its card no
+    longer reads the same as one that fits. Re-indexing fixes runs that
+    are already published.
 
-    **A model file named by an engine's `-m` is read.** A server that
-    declares its own engine (bloomery) reported a file name or a path but
-    no size or quant, so the card and the hub printed `?`. The
-    recorder now reads `-m` from the server's command line, resolves it
-    against the server's working directory, and reads the file's size and
-    GGUF header. When the file cannot be read, the hub takes the quant
-    from the file name; re-publishing an earlier tape repairs it.
+    **A short prompt's prefill is not a figure on the hub.** Under the
+    card's short-prompt floor, the server's prefill rate is mostly fixed
+    per-request cost. The card already said so; the run page, its
+    description and the search now say it too, and quote the probe's own
+    rate instead.
 
-    **RAM says GiB.** The card divided RAM by 2^30 and printed "GB"; it
-    now prints "GiB" (`122 GiB unified`, `252 GiB`).
+    **A remote server leaves RIG unknown.** `--url` to another host used
+    to record this machine's CPU, GPUs and memory as the rig. toktape now
+    reads the host only when the server runs here: loopback, this
+    machine's own addresses, or its hostname. Otherwise the rig is
+    unknown, and `--host-label` still applies.
 
-    **share checks a remembered link.** A run deleted or taken down on
-    the hub since it was published answers 404; `toktape share` now drops
-    that link and publishes the tape again. A private run's link still
-    opens, so it stays. When the check itself fails, the link is kept and
-    share says it was not checked.
+    **engines.md** lists every server toktape has been measured on
+    (llama-server, ik_llama.cpp, Ollama, vLLM, ExLlamaV3, Strata) and what
+    the card can say in each mode.
 
   footer: |
     ## Install
