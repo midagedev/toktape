@@ -16,16 +16,16 @@ import { EMPTY_FIGURE, esc, head, layout } from "./page.js";
 import {
   activeFilters,
   chip,
-  countTotal,
   distinctFacets,
   emptyState,
+  facetRows,
   filterForm,
+  gpuMembers,
   PAGE_STYLE,
   pageSize,
   query,
   rowGrid,
   totalLine,
-  whereFor,
 } from "./search.js";
 
 // A product name that stands for one GPU model. An alias exists only where a
@@ -73,12 +73,15 @@ export async function serveHubPage(id, request, env) {
   const q = await query(env, eff, scope, limit);
   if (q.error) return q.error;
   const narrowed = [...shown.searchParams.keys()].some((k) => k !== "cursor");
-  const [n, wholeFacets, nameRows] = await Promise.all([
-    countTotal(env, whole, scope),
-    distinctFacets(env, whole, scope),
-    sampleNames(env, whole, scope),
-  ]);
-  const facets = narrowed ? await distinctFacets(env, eff, scope) : wholeFacets;
+  // The card's whole population and the view the visitor narrowed it to are
+  // counted over the same rows unless a filter the dropdowns do not own is
+  // set, so `memo` makes them one read; the card's name and the count of its
+  // tapes come off those rows too.
+  const memo = new Map();
+  const wholeFacets = await distinctFacets(env, whole, scope, memo);
+  const n = wholeFacets.total;
+  const nameRows = await sampleNames(env, id, whole, scope, memo);
+  const facets = narrowed ? await distinctFacets(env, eff, scope, memo) : wholeFacets;
   const name = cardName(id, nameRows);
 
   const title = `${n} tape${n === 1 ? "" : "s"} on ${name} — toktape`;
@@ -96,7 +99,7 @@ export async function serveHubPage(id, request, env) {
         ? `${EMPTY_FIGURE}<p class="empty">No tape on this card yet. <a href="${ASK_FOR_A_TAPE}">Ask someone who has one to publish a tape.</a></p>`
         : await emptyState(env, eff, scope, ["gpu"]);
   } else {
-    mid = `${await totalLine(env, eff, scope, limit, q.next)}
+    mid = `${totalLine(facets.total, eff, limit, q.next)}
 ${rowGrid(q.rows, shown)}`;
   }
   const more = (() => {
@@ -155,16 +158,15 @@ function describe(facets) {
 }
 
 // The newest tapes' names for the card, for cardName. Public tapes only and
-// the same membership filter as the listing, nothing else narrowing it, so a
-// filter on the page never renames the card.
-async function sampleNames(env, whole, scope) {
-  const { where, args } = whereFor(whole, scope, null);
-  const { results } = await env.DB.prepare(
-    `SELECT gpus_raw, gpu_ids FROM runs WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT ?`,
-  )
-    .bind(...args, NAME_SAMPLE)
-    .all();
-  return results || [];
+// the same membership as the listing, nothing else narrowing it, so a filter
+// on the page never renames the card. Read off the rows the counts were made
+// over: a statement of its own would read the card's tapes a second time.
+async function sampleNames(env, id, whole, scope, memo) {
+  const rows = await facetRows(env, whole, scope, memo);
+  return rows
+    .filter((r) => gpuMembers(r).includes(id))
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+    .slice(0, NAME_SAMPLE);
 }
 
 // The card as the tapes call it: the most common gpus_raw member whose id is

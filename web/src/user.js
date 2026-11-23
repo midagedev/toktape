@@ -20,7 +20,6 @@ import { noteSection } from "./run.js";
 import {
   activeFilters,
   apiRow,
-  countTotal,
   distinctFacets,
   filterForm,
   PAGE_STYLE,
@@ -64,7 +63,7 @@ export async function serveUserPage(handle, request, env) {
   if (q.error) return q.error;
   const facets = await distinctFacets(env, url, scope);
   const active = activeFilters(url);
-  const n = await countTotal(env, url, scope);
+  const n = facets.total;
 
   const name = t.name || handle;
   const avatar = avatarPath(t.avatar_key);
@@ -73,7 +72,7 @@ export async function serveUserPage(handle, request, env) {
   const mid =
     q.rows.length === 0
       ? `${EMPTY_FIGURE}<p class="empty">No public runs here yet.</p>`
-      : `${await totalLine(env, url, scope, limit, q.next)}
+      : `${totalLine(n, url, limit, q.next)}
 ${rowGrid(q.rows, url)}`;
   const more = (() => {
     if (!q.next) return "";

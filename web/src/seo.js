@@ -15,10 +15,19 @@ import { GPU_ID_RE } from "./run.js";
 // file is a decision to make when the first one fills.
 const SITEMAP_MAX = 50000;
 
+// A URL with a query string is a search, and a search is never a feed: it
+// reads D1 live (feedcache.js), and every chip and filter link on a page adds
+// one more filter to the URL it is on, so the pages a crawler can reach by
+// following links are the combinations of filter values, not the runs. Each
+// of those canonicalises to the front page and none is in the sitemap, so
+// nothing is lost by not fetching them; the runs, the card pages and the user
+// homes are the paths without a query.
 export function robots(base) {
-  return text(`User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${base}/sitemap.xml\n`, 200, {
-    "Cache-Control": "public, max-age=3600",
-  });
+  return text(
+    `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /*?\n\nSitemap: ${base}/sitemap.xml\n`,
+    200,
+    { "Cache-Control": "public, max-age=3600" },
+  );
 }
 
 export async function sitemap(env, base) {

@@ -183,7 +183,7 @@ export async function searchPage(request, env) {
   const mid =
     q.rows.length === 0
       ? await emptyState(env, url, scope)
-      : `${await totalLine(env, url, scope, limit, q.next)}
+      : `${totalLine(facets.total, url, limit, q.next)}
 ${rowGrid(q.rows, url)}`;
 
   return new Response(
@@ -254,17 +254,19 @@ result set without them is a leaderboard with the sorting taken out.<br>
 
 // ---------------------------------------------------------------- querying
 
-// The WHERE behind the listing, shared by the listing itself, the total, the
-// facet counts and the empty-state way back so the four cannot drift apart.
-// skipParam is one URL param name whose filter is left out: a facet column's
-// counts are computed with the current WHERE minus that column's own filter
-// (the standard faceted-search rule, so the dropdown still lists the
-// alternatives on its own axis). The cursor is not part of this WHERE at
-// all: it windows the page, while every consumer here describes the whole
-// filtered population.
+// The WHERE behind the listing, shared by the listing itself, the rows the
+// facet counts are made over and the empty-state way back so the three cannot
+// drift apart. skipParam is a URL param name (or an array of them) whose
+// filter is left out: a facet column's counts are computed with the current
+// WHERE minus that column's own filter (the standard faceted-search rule, so
+// the dropdown still lists the alternatives on its own axis). The cursor is
+// not part of this WHERE at all: it windows the page, while every consumer
+// here describes the whole filtered population.
 export function whereFor(url, scope, skipParam) {
   const where = [];
   const args = [];
+  // One param, or several (the dropdown counts leave all six of theirs out).
+  const skipped = new Set(Array.isArray(skipParam) ? skipParam : skipParam ? [skipParam] : []);
 
   // The user scope (TTP-127) is modelled on the journal scope: one owner's
   // runs — but public ones only, because the home is public and unlisted
@@ -280,7 +282,7 @@ export function whereFor(url, scope, skipParam) {
   }
 
   for (const [param, column] of FILTERS) {
-    if (param === skipParam) continue;
+    if (skipped.has(param)) continue;
     if (column === null) continue; // the gpu axis: membership, special-cased below
     const v = url.searchParams.get(param);
     if (v) {
@@ -304,11 +306,11 @@ export function whereFor(url, scope, skipParam) {
   // The GPU filter is membership in the per-card ids (TTP-124): a mixed rig
   // is reachable by either of its cards. Skipped under its own name like
   // every other axis, so the facet still lists the alternatives.
-  if (skipParam !== "gpu" && url.searchParams.get("gpu")) {
+  if (!skipped.has("gpu") && url.searchParams.get("gpu")) {
     where.push("EXISTS (SELECT 1 FROM json_each(runs.gpu_ids) WHERE value = ?)");
     args.push(url.searchParams.get("gpu"));
   }
-  if (skipParam !== "min_vram" && url.searchParams.get("min_vram")) {
+  if (!skipped.has("min_vram") && url.searchParams.get("min_vram")) {
     // The same rule as sessions: NaN * GB is NaN, and a NaN threshold
     // matches nothing rather than saying so (lead, 2026-09-19).
     const raw = url.searchParams.get("min_vram");
@@ -322,7 +324,7 @@ export function whereFor(url, scope, skipParam) {
   // active_params. Anything outside the five bounds is a 400, never a
   // silent fallback — a caller asking for a band that is not there must
   // hear so. Skipped under its own name like min_vram.
-  if (skipParam !== "size" && url.searchParams.has("size")) {
+  if (!skipped.has("size") && url.searchParams.has("size")) {
     const raw = url.searchParams.get("size");
     const band = SIZE_BANDS.find((b) => String(b[0]) === raw);
     if (!band) return { where, args, error: fail(400, `unknown size: ${raw}; one of 0, 4, 10, 35, 100`) };
@@ -336,7 +338,7 @@ export function whereFor(url, scope, skipParam) {
   }
   // MoE only vs dense only (TTP-130): `moe` travelled as 1/NULL, so dense
   // is `moe IS NULL` — absent, never 0, the API's rule for unknown.
-  if (skipParam !== "moe" && url.searchParams.has("moe")) {
+  if (!skipped.has("moe") && url.searchParams.has("moe")) {
     const raw = url.searchParams.get("moe");
     if (raw === "1") where.push("moe = 1");
     else if (raw === "0") where.push("moe IS NULL");
@@ -346,7 +348,7 @@ export function whereFor(url, scope, skipParam) {
   // way an unknown sort is. No `min_ctx` beside it: ctx_size is a
   // reservation (-c), not a measured length, and research ruled the filter
   // out.
-  if (skipParam !== "min_predicted" && url.searchParams.has("min_predicted")) {
+  if (!skipped.has("min_predicted") && url.searchParams.has("min_predicted")) {
     const raw = url.searchParams.get("min_predicted");
     if (!/^\d+$/.test(raw || "")) {
       return { where, args, error: fail(400, `bad min_predicted: ${JSON.stringify(raw)}; an integer number of tokens travels`) };
@@ -361,7 +363,7 @@ export function whereFor(url, scope, skipParam) {
   if (q.length > MAX_Q) {
     return { where, args, error: fail(400, `the search text is ${q.length} characters; ${MAX_Q} is the most that travels`) };
   }
-  if (q && skipParam !== "q") {
+  if (q && !skipped.has("q")) {
     const cols = ["model_raw", "model_id", "repo", "gpus_raw", "engine_kind", "quant_raw"];
     // One placeholder per column rather than a numbered one reused. SQLite
     // numbers a bare `?` as one past the highest index seen so far, so a
@@ -393,9 +395,8 @@ export async function query(env, url, scope, limit) {
   if (s.error) return s;
   const { sort } = s;
   // whereFor can refuse a filter the way sortOf refuses an order; the
-  // refusal is a response, returned the same way. (countTotal and
-  // distinctFacets run only after query() succeeded on the same URL, so
-  // they never meet it there.)
+  // refusal is a response, returned the same way. (distinctFacets runs only
+  // after query() succeeded on the same URL, so it never meets it there.)
   const w = whereFor(url, scope, null);
   if (w.error) return { error: w.error };
   const { where, args } = w;
@@ -449,23 +450,10 @@ export async function query(env, url, scope, limit) {
   };
 }
 
-// One COUNT over the same WHERE: a population size for the page, not a
-// ranking of anything.
-// Exported for the user home (user.js), whose head description and header
-// count the same population the listing pages: one COUNT over the same
-// WHERE, or the two drift apart.
-export async function countTotal(env, url, scope) {
-  const { where, args } = whereFor(url, scope, null);
-  const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM runs WHERE ${where.join(" AND ")}`,
-  )
-    .bind(...args)
-    .first();
-  return row.n;
-}
-
-export async function totalLine(env, url, scope, limit, hasNext) {
-  const n = await countTotal(env, url, scope);
+// The total the page prints is a population size, not a ranking of anything.
+// It is the number of rows that pass every filter, which distinctFacets
+// counts while it counts the dropdowns: no COUNT(*) of its own.
+export function totalLine(n, url, limit, hasNext) {
   // The sort was validated by query() before this runs; an unknown value
   // here falls back to the label only and never to an order.
   const sort = url.searchParams.get("sort") || "newest";
@@ -477,43 +465,104 @@ export async function totalLine(env, url, scope, limit, hasNext) {
   return `<p class="total"><b>${n}</b> run${n === 1 ? "" : "s"}, ${label}${hasNext ? ` · showing the first ${limit}` : ""}${caveat}</p>`;
 }
 
-export async function distinctFacets(env, url, scope) {
-  const one = async (param, column) => {
-    const { where, args } = whereFor(url, scope, param);
-    // One row past what is shown, only to learn whether the tail was
-    // folded: a rare GPU should read as folded, not absent.
-    const { results } = await env.DB.prepare(
-      `SELECT ${column} AS v, COUNT(*) AS n FROM runs
-       WHERE ${where.join(" AND ")} AND ${column} IS NOT NULL
-       GROUP BY ${column} ORDER BY n DESC, v ASC LIMIT 21`,
-    )
-      .bind(...args)
-      .all();
-    return { rows: results.slice(0, 20), more: results.length > 20 };
+// The six dropdowns, in the order the form shows them: each is the param that
+// narrows it and what a row offers it. A row offers each value once — a card
+// listed twice in one rig is one row on that card's count — and a row with no
+// value offers none, so it is never a dropdown entry (the fallback chip is
+// for it). A narrowing on the param keeps the rows that offer the value. These
+// are the six filters whereFor writes in SQL (FILTERS' equality on the column,
+// and the json_each membership for the card), applied here to the rows one
+// read returned; d1rows.test.mjs holds the two to the same answers.
+const DROPDOWNS = [
+  ["model", (r) => [r.model_id]],
+  ["engine", (r) => [r.engine_kind]],
+  ["quant", (r) => [r.quant_id]],
+  ["gpu", (r) => gpuMembers(r)],
+  ["host", (r) => [r.host_class]],
+  ["set", (r) => [r.prompt_set]],
+];
+const DROPDOWN_PARAMS = DROPDOWNS.map(([param]) => param);
+
+// The card ids of a row, in card order (a model twice in a rig is listed
+// twice). gpu_ids is the JSON array the Worker wrote from the client's index
+// (row.js); anything else in the column is a defect in the row and says so,
+// the way SQLite's json_each refused it, rather than counting as no card.
+export function gpuMembers(r) {
+  if (r.gpu_ids == null) return [];
+  let ids;
+  try {
+    ids = JSON.parse(r.gpu_ids);
+  } catch {
+    throw new Error(`runs.gpu_ids of run ${r.id} is not JSON`);
+  }
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) {
+    throw new Error(`runs.gpu_ids of run ${r.id} is not an array of strings`);
+  }
+  return ids;
+}
+
+// The rows a page's dropdowns and total are counted over: the six dropdown
+// columns (and the two the hub names its card from) of every row the page's
+// other filters match. One statement and no ORDER BY, so each row is read
+// once; the six filters the dropdowns own are applied in distinctFacets, on
+// these rows. `memo` lets two callers on one request that ask the same
+// question (the hub's whole card and its narrowed view) share the read.
+export function facetRows(env, url, scope, memo) {
+  const { where, args, error } = whereFor(url, scope, DROPDOWN_PARAMS);
+  // query() has refused this URL before any caller gets here.
+  if (error) throw new Error("facetRows asked for the rows of a refused filter");
+  const sql = `SELECT model_id, engine_kind, quant_id, host_class, prompt_set, gpu_ids, gpus_raw, created_at, id
+    FROM runs WHERE ${where.join(" AND ")}`;
+  const key = JSON.stringify([sql, args]);
+  if (memo && memo.has(key)) return memo.get(key);
+  const read = env.DB.prepare(sql)
+    .bind(...args)
+    .all()
+    .then(({ results }) => results);
+  if (memo) memo.set(key, read);
+  return read;
+}
+
+// SQLite's BINARY collation: bytes, so a code point order. (JS compares
+// UTF-16 units, which differ from it above the BMP.)
+const utf8 = new TextEncoder();
+function compareBytes(a, b) {
+  const x = utf8.encode(a);
+  const y = utf8.encode(b);
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+// Each dropdown counts the rows that pass every dropdown filter but its own
+// (so it still lists the alternatives on its own axis), most rows first, ties
+// by value, twenty shown and a flag for the tail that was folded. The total
+// is the rows that pass all of them. A row that fails exactly one filter
+// counts toward that dropdown only; one that fails two toward none.
+export async function distinctFacets(env, url, scope, memo) {
+  const rows = await facetRows(env, url, scope, memo);
+  const asked = DROPDOWN_PARAMS.map((param) => url.searchParams.get(param) || "");
+  const counts = DROPDOWNS.map(() => new Map());
+  let total = 0;
+  for (const row of rows) {
+    const offered = DROPDOWNS.map(([, values]) => [...new Set(values(row).filter((v) => v != null))]);
+    const failed = [];
+    offered.forEach((values, i) => {
+      if (asked[i] !== "" && !values.includes(asked[i])) failed.push(i);
+    });
+    if (failed.length > 1) continue;
+    if (failed.length === 0) total++;
+    for (let i = 0; i < DROPDOWNS.length; i++) {
+      if (failed.length === 1 && failed[0] !== i) continue;
+      for (const v of offered[i]) counts[i].set(v, (counts[i].get(v) || 0) + 1);
+    }
+  }
+  const facet = (m) => {
+    const all = [...m].map(([v, n]) => ({ v, n })).sort((a, b) => b.n - a.n || compareBytes(a.v, b.v));
+    return { rows: all.slice(0, 20), more: all.length > 20 };
   };
-  // The gpu facet counts rows per member id (TTP-124): a mixed rig raises
-  // the count of each of its cards. Rows with no gpu_ids take no part —
-  // they are what the fallback chip is for, not this dropdown.
-  const gpuFacet = (async () => {
-    const { where, args } = whereFor(url, scope, "gpu");
-    const { results } = await env.DB.prepare(
-      `SELECT j.value AS v, COUNT(DISTINCT runs.id) AS n FROM runs, json_each(runs.gpu_ids) j
-       WHERE ${where.join(" AND ")}
-       GROUP BY v ORDER BY n DESC, v ASC LIMIT 21`,
-    )
-      .bind(...args)
-      .all();
-    return { rows: results.slice(0, 20), more: results.length > 20 };
-  })();
-  const [model, engine, quant, gpu, host, set] = await Promise.all([
-    one("model", "model_id"),
-    one("engine", "engine_kind"),
-    one("quant", "quant_id"),
-    gpuFacet,
-    one("host", "host_class"),
-    one("set", "prompt_set"),
-  ]);
-  return { model, engine, quant, gpu, host, set };
+  const [model, engine, quant, gpu, host, set] = counts.map(facet);
+  return { model, engine, quant, gpu, host, set, total };
 }
 
 async function scopeOf(request, env, url) {
