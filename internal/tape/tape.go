@@ -98,6 +98,12 @@ type Tape struct {
 	// Embeddings are the requests of an embedding-model run (ModeEmbedding,
 	// embedding.go), in send order. Requests is empty on such a tape.
 	Embeddings []EmbeddingRecord `json:"embeddings,omitempty"`
+	// Checks are the cases of a check run (ModeCheck, quality.go), in send
+	// order. Requests is empty on such a tape.
+	Checks []CheckRecord `json:"checks,omitempty"`
+	// Evals are the items of an eval run (ModeEval, quality.go), in send
+	// order. Requests is empty on such a tape.
+	Evals []EvalRecord `json:"evals,omitempty"`
 }
 
 // RequestRecord is one stream: its prompt, every token, and its own timings.
@@ -157,6 +163,10 @@ type RunSummary struct {
 	// Embedding is an embedding-model run's summary (ModeEmbedding), nil on
 	// every other tape.
 	Embedding *EmbeddingSummary `json:"embedding,omitempty"`
+	// Check is a check run's summary (ModeCheck), nil on every other tape.
+	Check *CheckSummary `json:"check,omitempty"`
+	// Eval is an eval run's summary (ModeEval), nil on every other tape.
+	Eval *EvalSummary `json:"eval,omitempty"`
 	// SpecNMax are the speculative.n_max values of a `record --spec-n-max`
 	// sweep, in the order they ran (TTP-35, 2026-09-13). Each value runs the
 	// whole prompt set, so Rounds = len(SpecNMax) x prompts, and BySpecNMax
