@@ -37,6 +37,10 @@ func Text(s *tape.RunSummary) string {
 	if s == nil {
 		s = &tape.RunSummary{}
 	}
+	// A check run has no token stream either: check.go owns its card.
+	if s.IsCheck() {
+		return checkText(s)
+	}
 	// A decision run has no token stream, so none of what follows applies to
 	// it (TTP-192, 2026-10-02): decision.go owns its card.
 	if s.IsDecision() {
@@ -81,6 +85,9 @@ func Text(s *tape.RunSummary) string {
 // the thread is already using, then the provenance that answers "paste your
 // command" before anyone asks it.
 func Markdown(s *tape.RunSummary) string {
+	if s.IsCheck() {
+		return "```text\n" + Text(s) + "```\n"
+	}
 	// The llama-bench table and the Reproduce block are about a token stream;
 	// a decision run pastes as its card alone.
 	if s.IsDecision() {
@@ -121,6 +128,10 @@ func JSON(s *tape.RunSummary) ([]byte, error) {
 		s = &tape.RunSummary{}
 	}
 	doc := jsonCard{RunSummary: *s, Caveats: Caveats(s)}
+	if s.IsCheck() {
+		// The token-stream caveats are about a stream this run never had.
+		doc.Caveats = nil
+	}
 	if s.IsDecision() {
 		// The token-stream caveats are about a stream this run never had.
 		doc.Caveats = DecisionCard(s).Caveats

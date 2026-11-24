@@ -55,8 +55,10 @@ func renderCanvas(s *tape.RunSummary) (*canvas, error) {
 		c.drawDecision(s)
 	} else if s.IsEmbedding() {
 		c.drawEmbedding(s)
-	} else {
+	} else if s.HasTokenStream() {
 		c.draw(s)
+	} else {
+		return nil, fmt.Errorf("%s tapes have no PNG card; `toktape card` prints the text", s.Mode)
 	}
 	return c, nil
 }

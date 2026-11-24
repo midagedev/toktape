@@ -92,9 +92,10 @@ func Append(dir string, tp *tape.Tape) error {
 // (2026-09-24): its prompts are a person's conversation, not a set another
 // run can repeat, and the ledger is the table runs are compared in. A
 // decision-model run (tape.ModeDecision, TTP-192) is kept out too: every
-// column of the ledger is a token figure it does not have.
+// column of the ledger is a token figure it does not have. So is every run
+// without a token stream (check, eval, embedding: RunSummary.HasTokenStream).
 func Holds(tp *tape.Tape) bool {
-	return tp != nil && !tp.Summary.IsChat() && !tp.Summary.IsDecision() && !tp.Summary.IsEmbedding()
+	return tp != nil && !tp.Summary.IsChat() && tp.Summary.HasTokenStream()
 }
 
 // Rebuild regenerates the ledger in dir from every tape it holds and writes

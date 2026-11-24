@@ -40,6 +40,11 @@ func runPlay(ctx context.Context, c *cli, args []string) int {
 	if err != nil {
 		return c.usagef("toktape: %v", err)
 	}
+	// Decision and embedding runs have scenes of their own; the rest need a
+	// token stream to replay.
+	if s := &tp.Summary; !s.HasTokenStream() && !s.IsDecision() && !s.IsEmbedding() {
+		return c.usagef("toktape play: %s: %s tapes have no stream to replay; `toktape card` shows them", files[0], s.Mode)
+	}
 	var ref *tape.Tape
 	if *against != "" {
 		if !tp.Summary.IsEmbedding() {

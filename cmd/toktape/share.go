@@ -142,9 +142,12 @@ func runShare(ctx context.Context, c *cli, args []string) int {
 		})
 	}
 
-	picks, chats, unreadable, err := sharePicks(*outDir, *n)
+	picks, chats, unreadable, noRow, err := sharePicks(*outDir, *n)
 	if err != nil {
 		return c.usagef("toktape: %v", err)
+	}
+	if noRow > 0 {
+		fmt.Fprintf(c.stderr, "toktape share: skipped %d check or eval %s; the hub has no row for them yet\n", noRow, noun(noRow, "tape", "tapes"))
 	}
 	if chats > 0 {
 		fmt.Fprintf(c.stderr, "toktape share: skipped %d chat %s; a chat tape holds the conversation and share never publishes it (publish --include-conversation does)\n",
@@ -333,14 +336,15 @@ func (c *cli) shareOutput(results []shareResult, dryRun bool) int {
 
 // sharePicks is the newest n tapes of dir by the rule ls lists them in (the
 // run id, newest first), chat tapes left out of the count. chats is how many
-// it stepped over; unreadable how many files would not load.
-func sharePicks(dir string, n int) (picks []*sharePick, chats, unreadable int, err error) {
+// it stepped over; unreadable how many files would not load; noRow how many
+// tapes the hub has no row for (publish.HasHubRow).
+func sharePicks(dir string, n int) (picks []*sharePick, chats, unreadable, noRow int, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, 0, 0, nil
+			return nil, 0, 0, 0, nil
 		}
-		return nil, 0, 0, err
+		return nil, 0, 0, 0, err
 	}
 	var all []*sharePick
 	for _, e := range entries {
@@ -360,6 +364,10 @@ func sharePicks(dir string, n int) (picks []*sharePick, chats, unreadable int, e
 		if len(picks) == n {
 			break
 		}
+		if !publish.HasHubRow(p.tp) {
+			noRow++
+			continue
+		}
 		if publish.HoldsConversation(p.tp) {
 			chats++
 			continue
@@ -367,7 +375,7 @@ func sharePicks(dir string, n int) (picks []*sharePick, chats, unreadable int, e
 		p.sha = tapeHash(p.path)
 		picks = append(picks, p)
 	}
-	return picks, chats, unreadable, nil
+	return picks, chats, unreadable, noRow, nil
 }
 
 // shareProfile asks for a name and a link when none is saved (TTP-206): on a

@@ -236,6 +236,10 @@ func runRender(c *cli, args []string) int {
 	if tp.Summary.IsEmbedding() {
 		return c.usagef("toktape render: %s is an embedding tape and has no clip; `toktape card` shows it", tapePath)
 	}
+	// A decision run has a clip of its own; the rest need a token stream.
+	if !tp.Summary.HasTokenStream() && !tp.Summary.IsDecision() {
+		return c.usagef("toktape render: %s: %s tapes have no clip; `toktape card` shows them", tapePath, tp.Summary.Mode)
+	}
 	// No TapePath, so the footer reads "run complete" (render.Options.TapePath).
 	//
 	// It used to be tildePath(tapePath), the file being replayed, and the
