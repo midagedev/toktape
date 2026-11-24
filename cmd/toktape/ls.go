@@ -59,6 +59,9 @@ func runLs(c *cli, args []string) int {
 		if s.IsEmbedding() {
 			n = "embedding"
 		}
+		if s.IsEval() {
+			n = "eval"
+		}
 		rows = append(rows, []string{
 			s.ID,
 			modelLabel(s),

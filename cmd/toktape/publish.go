@@ -142,6 +142,9 @@ func runPublish(ctx context.Context, c *cli, args []string) int {
 	if err != nil {
 		return c.usagef("toktape: %v", err)
 	}
+	if !publish.HasHubRow(tp) {
+		return c.usagef("toktape publish: %s: %s tapes have no hub row yet", files[0], tp.Summary.Mode)
+	}
 	// Before the dry run and the first-publish question: a chat is refused
 	// here, whatever else was typed, so the flag is the only way through —
 	// --yes and --with-text answer different questions (2026-09-24).

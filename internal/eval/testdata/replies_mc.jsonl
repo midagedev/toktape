@@ -1,0 +1,80 @@
+{"task": "kmmlu", "completion": "A", "parsed": "A"}
+{"task": "kmmlu", "completion": "B", "parsed": "B"}
+{"task": "kmmlu", "completion": "C", "parsed": "C"}
+{"task": "kmmlu", "completion": "D", "parsed": "D"}
+{"task": "kmmlu", "completion": "단면 2차 모멘트는 직사각형 단면의 경우 \\( I = \\", "parsed": null}
+{"task": "kmmlu", "completion": "부채꼴의 둘레는 반지름 \\(r\\)과 호의 길이 \\(l\\)에 대해", "parsed": null}
+{"task": "kmmlu", "completion": "정답은 A입니다.", "parsed": "A"}
+{"task": "kmmlu", "completion": "정답은 A입니다.  \nG04 P1500은", "parsed": "A"}
+{"task": "kmmlu", "completion": "정답은 B입니다.", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 B입니다.  \n\n베어링 호칭번호에서 \"8\"은 안지", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 B입니다.  \n베어링 호칭번호에서 8은 안지름", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 B입니다.  \n이미터 폴로워는 입력 임피던스가 매우", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 B입니다.  \n작업장려금은 매월 현금으로 본인에게 직접 지급하는 것이 아니라,", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 B입니다.  \n합리화는 자신의 행동을 그럴듯한 이유로 정당화하는 방어", "parsed": "B"}
+{"task": "kmmlu", "completion": "정답은 C. 13대입니다.", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C. 3.3입니다.", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C입니다.", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C입니다.  \n\nC는 대리권 남용 또는 자기계약의 문제로,", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C입니다.  \n\nC는 대리권 남용이나 자기계약 금지 원칙에 위배", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C입니다.  \n\n정적과정에서는 엔탈피 변화가 아닌 내부에너지 변화", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 C입니다.  \n정적과정에서는 엔탈피 변화가 아닌 내부에너지 변화", "parsed": "C"}
+{"task": "kmmlu", "completion": "정답은 D. 16입니다.", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D. 7083입니다.", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D. 82입니다.", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D입니다.", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D입니다.  \n\nCSG 트리는 부울 연산을 기반으로 하여 복잡한", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D입니다.  \n\n설명 없이 중요한 약관조항을 계약의 내용으로 주장", "parsed": "D"}
+{"task": "kmmlu", "completion": "정답은 D입니다. 영상 혼신은 중간 주파수가 낮을수록 유리하므로, \"높", "parsed": "D"}
+{"task": "kmmlu", "completion": "죄송합니다만, 질문에 제시된 객관식 문제", "parsed": null}
+{"task": "kmmlu", "completion": "죄송합니다만, 질문에 주어진 조건이 불완", "parsed": null}
+{"task": "mmlupro", "completion": "A", "parsed": "A"}
+{"task": "mmlupro", "completion": "B", "parsed": "B"}
+{"task": "mmlupro", "completion": "C", "parsed": "C"}
+{"task": "mmlupro", "completion": "D", "parsed": "D"}
+{"task": "mmlupro", "completion": "E", "parsed": "E"}
+{"task": "mmlupro", "completion": "F", "parsed": "F"}
+{"task": "mmlupro", "completion": "G", "parsed": "G"}
+{"task": "mmlupro", "completion": "H", "parsed": "H"}
+{"task": "mmlupro", "completion": "I", "parsed": "I"}
+{"task": "mmlupro", "completion": "I.", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. $41", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. $57.88", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. (iii) and (iv) only", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. -19.5 diopters", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 0.061", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 0.1999", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 0.2 msec", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 0.75 g/cc", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 10", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 10.3 kg", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 10.75", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 100 times as much", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 12.81 atm", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 120 ohm", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 152", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 25.4 cc", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 250 lbm/hr", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 2m", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 4 days", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 4.0 atm", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 40", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 525", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 6.855 kcal", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 7.2% and 10.1%", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 700lbm", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 73.1", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 80°C", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 9", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. 9.4", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. Administer intravenous antibiotics", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. M-7’s pipeline has better maximum throughput than M-5’s", "parsed": "I"}
+{"task": "mmlupro", "completion": "I. True, False", "parsed": "I"}
+{"task": "mmlupro", "completion": "J", "parsed": "J"}
+{"task": "mmlupro", "completion": "Let the sides be \\(a, b, c\\) and area \\(A\\).", "parsed": "A"}
+{"task": "mmlupro", "completion": "Let the sides be \\(a, b, c\\) and area \\(K\\).", "parsed": null}
+{"task": "mmlupro", "completion": "Let's go step-by-step.\n\nWe have the electric field:\n\n\\[\n\\mathbf", "parsed": null}
+{"task": "mmlupro", "completion": "Let’s define:\n\n- Fresh: cost per unit volume = $1.0", "parsed": null}
+{"task": "mmlupro", "completion": "The maximum entropy distribution for a non-negative integer-valued random variable with a fixed mean is the geometric distribution", "parsed": null}
+{"task": "mmlupro", "completion": "The solid angle \\(\\Omega\\) subtended by an area \\(A\\) on a sphere of radius \\(", "parsed": "A"}
+{"task": "mmlupro", "completion": "We need to find how many positive integers \\( x \\leq 100 \\) satisfy  \n", "parsed": null}

@@ -299,10 +299,10 @@ func IndexOf(t *tape.Tape) Index {
 		idx.PrefillPerSec = s.Timings.PromptPerSecond
 		idx.TTFTp50Ms = s.Timings.TTFTMs
 	}
-	// Decision rows are not part of this: a decision has no prefill
-	// measurement to qualify, and its row is left exactly as the block
-	// above wrote it (internal/tape.IsDecision).
-	if !s.IsDecision() {
+	// Rows without a token stream are not part of this: a decision has no
+	// prefill measurement to qualify, and its row is left exactly as the
+	// block above wrote it (internal/tape.HasTokenStream).
+	if s.HasTokenStream() {
 		// card.ShortPrompt, not a second copy of the threshold.
 		if card.ShortPrompt(&s) {
 			idx.ShortPrompt = true

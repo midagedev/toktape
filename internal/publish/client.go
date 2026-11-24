@@ -164,6 +164,21 @@ func HoldsConversation(t *tape.Tape) bool {
 	return t != nil && t.Summary.IsChat()
 }
 
+// ErrNoHubRow is Upload's refusal of a tape the hub has no row for: a check
+// or eval run is a table of verdicts, and the hub's row is made of token
+// figures, decision latencies or embedding checks.
+var ErrNoHubRow = errors.New("publish: the hub has no row for this kind of tape yet; nothing was sent")
+
+// HasHubRow reports whether the hub can hold t: a token stream, a decision run
+// or an embedding run (tape.RunSummary.HasTokenStream names the first).
+func HasHubRow(t *tape.Tape) bool {
+	if t == nil {
+		return false
+	}
+	s := &t.Summary
+	return s.HasTokenStream() || s.IsDecision() || s.IsEmbedding()
+}
+
 // Edit is one owner edit of a run's title, note and visibility (TTP-127),
 // or a reindex (TTP-130). A nil field is left alone; a non-nil Title or
 // Note replaces the field, and Private replaces the visibility. There is no
@@ -191,6 +206,9 @@ type authorWire struct {
 func (c *Client) Upload(ctx context.Context, view *tape.Tape, idx Index, opts Options) (*Receipt, error) {
 	if view == nil {
 		return nil, fmt.Errorf("publish: nothing to upload")
+	}
+	if !HasHubRow(view) {
+		return nil, ErrNoHubRow
 	}
 	if HoldsConversation(view) && !opts.IncludeConversation {
 		return nil, ErrConversation

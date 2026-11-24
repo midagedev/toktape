@@ -42,6 +42,10 @@ func Text(s *tape.RunSummary) string {
 	if s.IsDecision() {
 		return decisionText(s)
 	}
+	// An eval run has no token stream either: eval.go owns its card.
+	if s.IsEval() {
+		return evalText(s)
+	}
 
 	sections := [][]string{
 		{headerLine(s)},
@@ -83,7 +87,7 @@ func Text(s *tape.RunSummary) string {
 func Markdown(s *tape.RunSummary) string {
 	// The llama-bench table and the Reproduce block are about a token stream;
 	// a decision run pastes as its card alone.
-	if s.IsDecision() {
+	if s.IsDecision() || s.IsEval() {
 		return "```text\n" + Text(s) + "```\n"
 	}
 	return "```text\n" + Text(s) + "```\n\n" + LlamaBenchTable(s) + "\n" + Reproduce(s)
@@ -124,6 +128,8 @@ func JSON(s *tape.RunSummary) ([]byte, error) {
 	if s.IsDecision() {
 		// The token-stream caveats are about a stream this run never had.
 		doc.Caveats = DecisionCard(s).Caveats
+	} else if s.IsEval() {
+		doc.Caveats = nil
 	}
 	if doc.Caveats == nil {
 		// An empty array, never null: "this run has no caveats" is the answer

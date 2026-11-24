@@ -349,6 +349,9 @@ func usageFor(verb string) string {
 	if verb == "embed" {
 		return embedUsage
 	}
+	if verb == "eval" {
+		return evalUsage
+	}
 	return usageText
 }
 

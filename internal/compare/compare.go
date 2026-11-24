@@ -87,6 +87,11 @@ func Tapes(a, b *tape.Tape) (Report, error) {
 	if a.Summary.IsDecision() || b.Summary.IsDecision() {
 		return Report{}, fmt.Errorf("a decision-model run is not comparable here: it has no decode or prefill stream, only request latencies")
 	}
+	for _, s := range []*tape.RunSummary{&a.Summary, &b.Summary} {
+		if !s.HasTokenStream() {
+			return Report{}, fmt.Errorf("%s tapes have no token stream to compare (`toktape eval --paired` compares two eval tapes)", s.Mode)
+		}
+	}
 	ca, cb := card.IsChat(&a.Summary), card.IsChat(&b.Summary)
 	if ca != cb {
 		chat, bench := "A", "B"

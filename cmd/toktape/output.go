@@ -202,6 +202,11 @@ func renderRun(tp *tape.Tape, f outputFormat) (string, error) {
 		}
 		return line.String() + "\n", nil
 	case outputCSV, outputTSV, outputSQL:
+		// A ledger row is token figures: a run without a token stream has none
+		// (the ledger holds no such run either, ledger.Holds).
+		if !s.HasTokenStream() {
+			return "", fmt.Errorf("%s tapes have no ledger row: its columns are token figures; -o json prints the summary", s.Mode)
+		}
 		var b strings.Builder
 		if err := writeRows(&b, f, []ledger.Row{ledger.FromTape(tp)}); err != nil {
 			return "", err
