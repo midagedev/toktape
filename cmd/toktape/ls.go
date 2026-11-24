@@ -53,6 +53,9 @@ func runLs(c *cli, args []string) int {
 		if card.IsChat(&s) {
 			n = "chat"
 		}
+		if s.IsCheck() {
+			n = "check"
+		}
 		if s.IsDecision() {
 			n = "decision"
 		}

@@ -191,6 +191,8 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 		return runChat(ctx, c, rest)
 	case "decide":
 		return runDecide(ctx, c, rest)
+	case "check":
+		return runCheck(ctx, c, rest)
 	case "embed":
 		return runEmbed(ctx, c, rest)
 	case "eval":
@@ -230,6 +232,7 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 var verbs = map[string]bool{
 	"record": true, "chat": true, "decide": true, "embed": true, "eval": true, "card": true, "play": true, "render": true,
 	"ls": true, "log": true, "compare": true, "publish": true, "runs": true, "show": true, "reindex": true, "profile": true, "share": true, "version": true,
+	"check": true,
 }
 
 // splitVerb picks the verb out of the argument list.

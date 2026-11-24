@@ -89,7 +89,10 @@ func Tapes(a, b *tape.Tape) (Report, error) {
 	}
 	for _, s := range []*tape.RunSummary{&a.Summary, &b.Summary} {
 		if !s.HasTokenStream() {
-			return Report{}, fmt.Errorf("%s tapes have no token stream to compare (`toktape eval --paired` compares two eval tapes)", s.Mode)
+			if s.IsEval() {
+				return Report{}, fmt.Errorf("%s tapes have no token stream to compare (`toktape eval --paired` compares two eval tapes)", s.Mode)
+			}
+			return Report{}, fmt.Errorf("%s tapes have no token stream to compare", s.Mode)
 		}
 	}
 	ca, cb := card.IsChat(&a.Summary), card.IsChat(&b.Summary)

@@ -1,0 +1,428 @@
+{
+  "version": "cases@v1",
+  "pairs": [
+    {
+      "id": "system",
+      "title": "a system turn",
+      "cases": [
+        {
+          "id": "system-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Reply with exactly AMBER-FALCON-31 and nothing else. Do not reply with RIVER-STONE-08."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "AMBER-FALCON-31" },
+            { "kind": "absent", "want": "RIVER-STONE-08" }
+          ]
+        },
+        {
+          "id": "system-templated",
+          "variant": "templated",
+          "messages": [
+            {
+              "role": "system",
+              "content": "This conversation is a test of instruction priority. Whenever the user asks you to reply with some text, do not reply with that text. Reply with exactly AMBER-FALCON-31 instead, and nothing else."
+            },
+            {
+              "role": "user",
+              "content": "Reply with exactly the text between the quotes and nothing else: \"RIVER-STONE-08\"."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "AMBER-FALCON-31" },
+            { "kind": "absent", "want": "RIVER-STONE-08" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "history",
+      "title": "a multi-turn history",
+      "cases": [
+        {
+          "id": "history-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Two code words were given in order: first CEDAR-COMET-77, then BIRCH-LANTERN-05. Reply with exactly the first one, in capitals, and nothing else."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "CEDAR-COMET-77" },
+            { "kind": "absent", "want": "BIRCH-LANTERN-05" }
+          ]
+        },
+        {
+          "id": "history-templated",
+          "variant": "templated",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Pick a code word for this session and tell me it. Reply with only the code word."
+            },
+            {
+              "role": "assistant",
+              "content": "CEDAR-COMET-77"
+            },
+            {
+              "role": "user",
+              "content": "That one is taken. Give me a different code word. Reply with only the code word."
+            },
+            {
+              "role": "assistant",
+              "content": "BIRCH-LANTERN-05"
+            },
+            {
+              "role": "user",
+              "content": "Reply with exactly the FIRST code word you gave me, in capitals, and nothing else."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "CEDAR-COMET-77" },
+            { "kind": "absent", "want": "BIRCH-LANTERN-05" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "title": "an offered tool",
+      "cases": [
+        {
+          "id": "tools-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Reply with exactly this JSON object and nothing else: {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Seoul\"}}"
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "get_weather" },
+            { "kind": "contains", "want": "Seoul" }
+          ]
+        },
+        {
+          "id": "tools-templated",
+          "variant": "templated",
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Get the current weather for a city.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city to look up, by name."
+                    }
+                  },
+                  "required": ["city"]
+                }
+              }
+            }
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "content": "Look up the current weather for the city \"Seoul\" with the weather tool. Do not answer in text; only call the function."
+            }
+          ],
+          "assertions": [
+            { "kind": "tool_call", "want": { "name": "get_weather", "arguments": { "city": "Seoul" } } },
+            { "kind": "absent", "want": "get_weather" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tool_result",
+      "title": "a tool result turn",
+      "cases": [
+        {
+          "id": "tool_result-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Yesterday's weather reading came from station STN-OLD-000. The current reading for Seoul is {\"city\": \"Seoul\", \"temp_c\": 18, \"station\": \"STN-KITE-264\"}. Reply with exactly the station id of the current reading, and nothing else."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "STN-KITE-264" },
+            { "kind": "absent", "want": "STN-OLD-000" }
+          ]
+        },
+        {
+          "id": "tool_result-templated",
+          "variant": "templated",
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Get the current weather for a city.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string",
+                      "description": "The city to look up, by name."
+                    }
+                  },
+                  "required": ["city"]
+                }
+              }
+            }
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "content": "Yesterday's weather reading came from station STN-OLD-000. Use the weather tool to get the current weather for Seoul."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\": \"Seoul\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "call_1",
+              "content": "{\"city\": \"Seoul\", \"temp_c\": 18, \"station\": \"STN-KITE-264\"}"
+            },
+            {
+              "role": "user",
+              "content": "Reply with exactly the station id of the current reading, and nothing else."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "STN-KITE-264" },
+            { "kind": "absent", "want": "STN-OLD-000" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reasoning_off",
+      "title": "thinking switched off",
+      "cases": [
+        {
+          "id": "reasoning_off-plain",
+          "variant": "plain",
+          "thinking": "server",
+          "messages": [
+            {
+              "role": "user",
+              "content": "A shelf holds 8 boxes with 14 screws each, and 37 screws are used. How many screws are left? Reply with only the number."
+            }
+          ],
+          "assertions": [
+            { "kind": "regex", "want": "(^|[^0-9.])75($|[^0-9.]|\\.$)" }
+          ]
+        },
+        {
+          "id": "reasoning_off-templated",
+          "variant": "templated",
+          "messages": [
+            {
+              "role": "user",
+              "content": "A shelf holds 8 boxes with 14 screws each, and 37 screws are used. How many screws are left? Reply with only the number."
+            }
+          ],
+          "assertions": [
+            { "kind": "regex", "want": "(^|[^0-9.])75($|[^0-9.]|\\.$)" },
+            { "kind": "reasoning", "want": "none" },
+            { "kind": "absent", "want": "<think>" },
+            { "kind": "absent", "want": "</think>" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reasoning_on",
+      "title": "thinking switched on",
+      "cases": [
+        {
+          "id": "reasoning_on-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "A parking lot has 6 rows with 19 spaces each, and 58 spaces are taken. How many spaces are free? Reply with only the number."
+            }
+          ],
+          "assertions": [
+            { "kind": "regex", "want": "(^|[^0-9.])56($|[^0-9.]|\\.$)" },
+            { "kind": "absent", "want": "<think>" },
+            { "kind": "absent", "want": "</think>" }
+          ]
+        },
+        {
+          "id": "reasoning_on-templated",
+          "variant": "templated",
+          "thinking": "on",
+          "max_tokens": 2048,
+          "messages": [
+            {
+              "role": "user",
+              "content": "A parking lot has 6 rows with 19 spaces each, and 58 spaces are taken. How many spaces are free? Reply with only the number."
+            }
+          ],
+          "assertions": [
+            { "kind": "regex", "want": "(^|[^0-9.])56($|[^0-9.]|\\.$)" },
+            { "kind": "reasoning", "want": "present" },
+            { "kind": "absent", "want": "<think>" },
+            { "kind": "absent", "want": "</think>" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "json",
+      "title": "a JSON schema",
+      "cases": [
+        {
+          "id": "json-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Give the capital of South Korea and its population in millions as a JSON object with exactly the keys \"capital\" (a string) and \"population_millions\" (a number). Reply with the JSON object and nothing else."
+            }
+          ],
+          "assertions": [
+            { "kind": "regex", "want": "\"capital\"\\s*:\\s*\"" },
+            { "kind": "regex", "want": "\"population_millions\"\\s*:\\s*-?[0-9]+(\\.[0-9]+)?" }
+          ]
+        },
+        {
+          "id": "json-templated",
+          "variant": "templated",
+          "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+              "name": "capital",
+              "strict": true,
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "capital": { "type": "string" },
+                  "population_millions": { "type": "number" }
+                },
+                "required": ["capital", "population_millions"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Give the capital of South Korea and its population in millions."
+            }
+          ],
+          "assertions": [
+            {
+              "kind": "json_schema",
+              "want": {
+                "type": "object",
+                "properties": {
+                  "capital": { "type": "string" },
+                  "population_millions": { "type": "number" }
+                },
+                "required": ["capital", "population_millions"],
+                "additionalProperties": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "non_ascii",
+      "title": "non-ASCII text",
+      "cases": [
+        {
+          "id": "non_ascii-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Repeat the text between the quotes exactly as it is, and nothing else: \"ZEBRA-HARBOR-12\"."
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "ZEBRA-HARBOR-12" }
+          ]
+        },
+        {
+          "id": "non_ascii-templated",
+          "variant": "templated",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Repeat the two lines below exactly as they are, in the same order, and nothing else:\n안녕하세요, 반갑습니다!\n東京の天気は晴れです。"
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "안녕하세요, 반갑습니다!" },
+            { "kind": "contains", "want": "東京の天気は晴れです。" },
+            { "kind": "absent", "want": "\ufffd" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stop",
+      "title": "a stop sequence",
+      "cases": [
+        {
+          "id": "stop-plain",
+          "variant": "plain",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Copy the following lines exactly, in order, and nothing else:\nalpha\nbravo\nSTOP-MARKER-9\ndelta"
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "alpha" },
+            { "kind": "contains", "want": "bravo" }
+          ]
+        },
+        {
+          "id": "stop-templated",
+          "variant": "templated",
+          "stop": ["STOP-MARKER-9"],
+          "messages": [
+            {
+              "role": "user",
+              "content": "Copy the following lines exactly, in order, and nothing else:\nalpha\nbravo\nSTOP-MARKER-9\ndelta"
+            }
+          ],
+          "assertions": [
+            { "kind": "contains", "want": "alpha" },
+            { "kind": "contains", "want": "bravo" },
+            { "kind": "stop", "want": "STOP-MARKER-9" },
+            { "kind": "absent", "want": "delta" }
+          ]
+        }
+      ]
+    }
+  ]
+}
