@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/midagedev/toktape/internal/placement"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -242,7 +243,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		warnings = append(warnings, stopped.Error())
 	}
 
-	mi := tape.ModelInfo{Path: id.ModelPath, FileName: id.ModelFile, Quant: id.Quant}
+	mi := modelInfo(id)
 	slug := mi.FileName
 	if slug == "" {
 		slug = opts.Model
@@ -532,4 +533,15 @@ func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
 // TapePath is where a run's tape goes in dir.
 func TapePath(dir string, tp *tape.Tape) string {
 	return filepath.Join(dir, tp.Summary.ID+tape.Ext)
+}
+
+// modelInfo is the tape's model block from the engine's identity. A server
+// that names its file but not the quant gets the quant read from the name, as
+// check does.
+func modelInfo(id server.EngineIdentity) tape.ModelInfo {
+	mi := tape.ModelInfo{Path: id.ModelPath, FileName: id.ModelFile, Quant: id.Quant}
+	if mi.Quant == "" {
+		mi.Quant = placement.QuantFromFileName(id.ModelPath)
+	}
+	return mi
 }
