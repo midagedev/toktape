@@ -5,7 +5,7 @@
 │ ENGINE   llama-server b4321 (abcdef12)                               │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Template      17/18 · suspect: tools (plain ✓ templated ✗)           │
-│ Cases         18 cases · cases@v1 · sha256 688d2614                  │
+│ Cases         18 cases · cases@v1 · sha256 7466d763                  │
 ├──────────────────────────────────────────────────────────────────────┤
 │                toktape · github.com/midagedev/toktape                │
 └──────────────────────────────────────────────────────────────────────┘

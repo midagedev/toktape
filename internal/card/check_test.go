@@ -12,7 +12,7 @@ import (
 // llama-server's, as a stub's /props gives it.
 func checkSummary(c *tape.CheckSummary, note string) *tape.RunSummary {
 	if c != nil && c.SetVersion == "" {
-		c.SetVersion, c.SetSHA256 = "cases@v1", "688d26149d1b9ea655ef77b003e04c030183d1b00a8d8ffc9a19e42f413c000e"
+		c.SetVersion, c.SetSHA256 = "cases@v1", "7466d763b66c8ae034d3e1bb9122a67bc2bf78e39d0fcc11921fbcfc36ae50e6"
 	}
 	return &tape.RunSummary{
 		ID:             "20261124-201500-qwen3-5-35b-a3b-ud-q4-k",
@@ -46,33 +46,33 @@ func TestCheckRows(t *testing.T) {
 		{"a summary with no cases", &tape.CheckSummary{}, []string{"Template      ?"}},
 		{"everything passes", &tape.CheckSummary{Cases: 18, Passed: 18}, []string{
 			"Template      18/18 · no suspect",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"one suspect", &tape.CheckSummary{Cases: 18, Passed: 17, TemplateSuspects: []string{"tools"}}, []string{
 			"Template      17/18 · suspect: tools (plain ✓ templated ✗)",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"two short names fit one row", &tape.CheckSummary{Cases: 18, Passed: 16, TemplateSuspects: []string{"json", "stop"}}, []string{
 			"Template      16/18 · suspects: json, stop (plain ✓ templated ✗)",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"names that do not fit get a row", &tape.CheckSummary{Cases: 18, Passed: 14, TemplateSuspects: []string{"system", "tool_result", "reasoning_on", "non_ascii"}}, []string{
 			"Template      14/18 · 4 suspects (plain ✓ templated ✗)",
 			"Suspects      system, tool_result, reasoning_on, non_ascii",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"a failure in no suspect pair is counted", &tape.CheckSummary{Cases: 18, Passed: 14, TemplateSuspects: []string{"tools"}}, []string{
 			"Template      14/18 · suspect: tools (plain ✓ templated ✗)",
 			"Failed        3 more · in pairs whose plain case did not pass",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"a model that fails everything has no suspect", &tape.CheckSummary{Cases: 18, Passed: 0}, []string{
 			"Template      0/18 · no suspect pair",
 			"Failed        18 more · in pairs whose plain case did not pass",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"an unanswered case is in no figure", &tape.CheckSummary{Cases: 18, Passed: 17, Errors: 1}, []string{
 			"Template      17/17 · no suspect",
 			"No answer     1 of 18 cases · in no figure",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"nothing answered", &tape.CheckSummary{Cases: 18, Errors: 18}, []string{
 			"Template      ?",
 			"No answer     18 of 18 cases · in no figure",
-			"Cases         18 cases · cases@v1 · sha256 688d2614"}},
+			"Cases         18 cases · cases@v1 · sha256 7466d763"}},
 		{"a set the tape does not name", &tape.CheckSummary{Cases: 18, Passed: 18, SetVersion: "?", SetSHA256: ""}, []string{
 			"Template      18/18 · no suspect",
 			"Cases         18 cases · ? · sha256 ?"}},

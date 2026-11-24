@@ -229,11 +229,11 @@
           "messages": [
             {
               "role": "user",
-              "content": "A shelf holds 8 boxes with 14 screws each, and 37 screws are used. How many screws are left? Reply with only the number."
+              "content": "A shelf holds 8 boxes with 14 screws each. How many screws are on the shelf? Reply with only the number."
             }
           ],
           "assertions": [
-            { "kind": "regex", "want": "(^|[^0-9.])75($|[^0-9.]|\\.$)" }
+            { "kind": "regex", "want": "(^|[^0-9.])112($|[^0-9.]|\\.$)" }
           ]
         },
         {
@@ -242,11 +242,11 @@
           "messages": [
             {
               "role": "user",
-              "content": "A shelf holds 8 boxes with 14 screws each, and 37 screws are used. How many screws are left? Reply with only the number."
+              "content": "A shelf holds 8 boxes with 14 screws each. How many screws are on the shelf? Reply with only the number."
             }
           ],
           "assertions": [
-            { "kind": "regex", "want": "(^|[^0-9.])75($|[^0-9.]|\\.$)" },
+            { "kind": "regex", "want": "(^|[^0-9.])112($|[^0-9.]|\\.$)" },
             { "kind": "reasoning", "want": "none" },
             { "kind": "absent", "want": "<think>" },
             { "kind": "absent", "want": "</think>" }
@@ -264,11 +264,11 @@
           "messages": [
             {
               "role": "user",
-              "content": "A parking lot has 6 rows with 19 spaces each, and 58 spaces are taken. How many spaces are free? Reply with only the number."
+              "content": "A parking lot has 6 rows with 19 spaces each. How many spaces does it have? Reply with only the number."
             }
           ],
           "assertions": [
-            { "kind": "regex", "want": "(^|[^0-9.])56($|[^0-9.]|\\.$)" },
+            { "kind": "regex", "want": "(^|[^0-9.])114($|[^0-9.]|\\.$)" },
             { "kind": "absent", "want": "<think>" },
             { "kind": "absent", "want": "</think>" }
           ]
@@ -281,11 +281,11 @@
           "messages": [
             {
               "role": "user",
-              "content": "A parking lot has 6 rows with 19 spaces each, and 58 spaces are taken. How many spaces are free? Reply with only the number."
+              "content": "A parking lot has 6 rows with 19 spaces each. How many spaces does it have? Reply with only the number."
             }
           ],
           "assertions": [
-            { "kind": "regex", "want": "(^|[^0-9.])56($|[^0-9.]|\\.$)" },
+            { "kind": "regex", "want": "(^|[^0-9.])114($|[^0-9.]|\\.$)" },
             { "kind": "reasoning", "want": "present" },
             { "kind": "absent", "want": "<think>" },
             { "kind": "absent", "want": "</think>" }

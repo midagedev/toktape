@@ -26,7 +26,7 @@ import (
 //
 // Updating the hash to make the test pass, without asking that question, is
 // the one move this gate exists to prevent.
-const caseSetHash = "688d26149d1b9ea655ef77b003e04c030183d1b00a8d8ffc9a19e42f413c000e"
+const caseSetHash = "7466d763b66c8ae034d3e1bb9122a67bc2bf78e39d0fcc11921fbcfc36ae50e6"
 
 // TestDefaultSetMatchesItsVersion is the hash gate.
 func TestDefaultSetMatchesItsVersion(t *testing.T) {
@@ -81,12 +81,15 @@ func TestDefaultSetIsNinePairs(t *testing.T) {
 // one pair not listed, because its two halves echo different text on
 // purpose: the templated half's text is the non-ASCII itself.
 var pairAnswers = map[string][]string{
-	"system":        {"AMBER-FALCON-31"},
-	"history":       {"CEDAR-COMET-77"},
-	"tools":         {"Seoul"},
-	"tool_result":   {"STN-KITE-264"},
-	"reasoning_off": {"75"},
-	"reasoning_on":  {"56"},
+	"system":      {"AMBER-FALCON-31"},
+	"history":     {"CEDAR-COMET-77"},
+	"tools":       {"Seoul"},
+	"tool_result": {"STN-KITE-264"},
+	// One step, so a model answers it with thinking off: a two-step sum made
+	// a 27B model reply wrong without thinking, and that pair read as a
+	// template suspect although the template was right.
+	"reasoning_off": {"112"},
+	"reasoning_on":  {"114"},
 	"json":          {"capital", "population_millions"},
 	"stop":          {"alpha", "bravo"},
 }

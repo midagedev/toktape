@@ -476,9 +476,9 @@ func (s *Server) model(req *Request, shown []Message, hasTools, thinking bool) m
 		}
 		return modelReply{text: "STN-OLD-000"}
 	case strings.Contains(last, "14 screws each"):
-		return sums("75", "8 boxes of 14 screws is 112 screws. 112 minus 37 leaves 75.")
+		return sums("112", "8 boxes of 14 screws is 112 screws.")
 	case strings.Contains(last, "19 spaces each"):
-		return sums("56", "6 rows of 19 spaces is 114 spaces. 114 minus 58 leaves 56.")
+		return sums("114", "6 rows of 19 spaces is 114 spaces.")
 	case strings.Contains(last, "capital of South Korea"):
 		if !strings.Contains(last, "as a JSON object") && (len(req.ResponseFormat) == 0 || s.has(IgnoreSchema)) {
 			return modelReply{text: "The capital of South Korea is Seoul, with a population of about 9.7 million."}

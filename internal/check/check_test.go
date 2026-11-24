@@ -210,7 +210,7 @@ func TestFailuresSayWhy(t *testing.T) {
 		{checktest.ToolCallAsText, "tools-templated", `the reply has no tool_calls entry; reply: "<tool_call>`},
 		{checktest.ThinkLeak, "reasoning_on-templated", `the reply contains "<think>"; reply: "<think>6 rows`},
 		{checktest.MangleNonASCII, "non_ascii-templated", `the reply does not contain "안녕하세요, 반갑습니다!"; reply:`},
-		{checktest.DropReasoning, "reasoning_on-templated", `no reasoning came back, although thinking was switched on; reply: "56"`},
+		{checktest.DropReasoning, "reasoning_on-templated", `no reasoning came back, although thinking was switched on; reply: "114"`},
 		{checktest.OffIgnored, "reasoning_off-templated", `reasoning came back: "8 boxes of 14 screws`},
 		{checktest.IgnoreStop, "stop-templated", `the reply ran past the stop sequence "STOP-MARKER-9"`},
 		{checktest.IgnoreSchema, "json-templated", `the reply is not JSON (`},
