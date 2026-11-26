@@ -1,0 +1,49 @@
+{"reply": "광합성은 식물이 빛으로 양분을 만드는 과정입니다. 잎의 엽록체에서 일어납니다. 이 과정에서 산소가 나옵니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": true, "why": "three sentences"}
+{"reply": "광합성은 식물이 빛으로 양분을 만드는 과정입니다. 잎의 엽록체에서 일어납니다. 이 과정에서 산소가 나옵니다. 그래서 숲은 공기를 맑게 합니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": false, "why": "four sentences"}
+{"reply": "선생님은 \"광합성은 중요하다. 꼭 외워라.\"라고 말씀하셨습니다. 저는 그 말을 기억합니다. 시험에도 나왔습니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": true, "why": "periods inside a quote do not end the sentence"}
+{"reply": "매출은 작년의 3.5배로 늘었습니다. 이익은 2.1배가 되었습니다. 직원은 1.2배입니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": true, "why": "decimal points do not end a sentence"}
+{"reply": "그게... 사실은 잘 모르겠어요. 다시 알아볼게요.", "c": {"kind": "sentences", "min": 2, "max": 2}, "want": true, "why": "an ellipsis after an unfinished word does not end the sentence"}
+{"reply": "잘 모르겠어요... 다시 알아볼게요.", "c": {"kind": "sentences", "min": 2, "max": 2}, "want": true, "why": "an ellipsis after a final ending ends the sentence"}
+{"reply": "첫 줄은 마침표 없이 끝납니다\n둘째 줄도 마찬가지입니다", "c": {"kind": "sentences", "min": 2, "max": 2}, "want": true, "why": "a line break ends a sentence without punctuation"}
+{"reply": "요약:\n1. 데이터를 모읍니다.\n2. 데이터를 정리합니다.\n3. 모델을 학습합니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": true, "why": "a label line ending in a colon is not a sentence; list items are"}
+{"reply": "## 광합성\n\n광합성은 빛으로 양분을 만드는 과정입니다. 잎에서 일어납니다. 산소가 나옵니다.", "c": {"kind": "sentences", "min": 3, "max": 3}, "want": true, "why": "a heading is not a sentence"}
+{"reply": "오늘 날씨가 좋네요 😊 산책하러 갈까요?", "c": {"kind": "sentences", "min": 2, "max": 2}, "want": true, "why": "an emoji after a final ending ends the sentence"}
+{"reply": "봄은 따뜻하다", "c": {"kind": "chars", "min": 6, "max": 6}, "want": true, "why": "characters without spaces: 봄은따뜻하다 is six"}
+{"reply": "봄은 따뜻하다.", "c": {"kind": "chars", "min": 1, "max": 6}, "want": false, "why": "the period counts: seven"}
+{"reply": "재택근무는 출퇴근 시간을 줄여 줍니다.\n\n하지만 동료와 대화할 기회가 줄어듭니다.\n\n그래서 일주일에 하루는 사무실에 나가는 것이 좋습니다.", "c": {"kind": "paragraphs", "min": 3, "max": 3}, "want": true, "why": "three paragraphs split by blank lines"}
+{"reply": "재택근무는 출퇴근 시간을 줄여 줍니다.\n하지만 동료와 대화할 기회가 줄어듭니다.\n\n그래서 일주일에 하루는 사무실에 나가는 것이 좋습니다.", "c": {"kind": "paragraphs", "min": 3, "max": 3}, "want": false, "why": "a single line break does not start a paragraph"}
+{"reply": "- 안 쓰는 플러그를 뽑습니다.\n- 조명을 LED로 바꿉니다.\n- 냉장고 문을 자주 열지 않습니다.\n- 세탁물은 모아서 돌립니다.\n- 컴퓨터는 절전 모드로 둡니다.", "c": {"kind": "bullets", "min": 5, "max": 5}, "want": true, "why": "five bullets"}
+{"reply": "- 안 쓰는 플러그를 뽑습니다.\n- 조명을 LED로 바꿉니다.\n- 냉장고 문을 자주 열지 않습니다.\n- 세탁물은 모아서 돌립니다.", "c": {"kind": "bullets", "min": 5, "max": 5}, "want": false, "why": "four bullets"}
+{"reply": "1. 물을 끓입니다.\n2. 면과 스프를 넣습니다.\n3. 4분간 끓입니다.\n4. 불을 끄고 그릇에 담습니다.\n\n맛있게 드세요.", "c": {"kind": "numbered", "min": 4, "max": 4}, "want": true, "why": "four numbered items"}
+{"reply": "1. 물을 끓입니다.\n2. 면과 스프를 넣습니다.\n3. 4분간 끓입니다.\n4. 불을 끄고 그릇에 담습니다.", "c": {"kind": "bullets", "min": 4, "max": 4}, "want": false, "why": "numbered items are not bullets"}
+{"reply": "재활용은 쓰레기를 줄이는 첫걸음입니다.", "c": {"kind": "include", "words": ["재활용"]}, "want": true, "why": "the stem with a josa attached"}
+{"reply": "분리배출은 쓰레기를 줄이는 첫걸음입니다.", "c": {"kind": "include", "words": ["재활용"]}, "want": false, "why": "the word is absent"}
+{"reply": "플라스틱이 바다를 오염시킵니다.", "c": {"kind": "exclude", "words": ["플라스틱"]}, "want": false, "why": "the forbidden stem with a josa attached"}
+{"reply": "비닐봉지가 바다를 오염시킵니다.", "c": {"kind": "exclude", "words": ["플라스틱"]}, "want": true, "why": "the forbidden word is absent"}
+{"reply": "재택근무는 장점이 많습니다. 출퇴근이 없습니다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "starts with the phrase"}
+{"reply": "**재택근무는** 장점이 많습니다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "markdown emphasis around the phrase is not text"}
+{"reply": "요즘 재택근무는 흔합니다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": false, "why": "the phrase is not first"}
+{"reply": "햇살이 따뜻해지고 꽃이 핀다. 봄이 왔다.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "ends with the phrase"}
+{"reply": "햇살이 따뜻해지고 꽃이 핀다. 봄이 왔다!", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "a different final mark"}
+{"reply": "```json\n{\"제목\": \"바람의 지도\", \"저자\": \"윤하람\", \"출간연도\": 2031, \"줄거리\": \"지도를 잃은 소녀가 바람을 따라 길을 찾는다.\"}\n```", "c": {"kind": "json", "keys": ["제목", "저자", "출간연도", "줄거리"]}, "want": true, "why": "a fenced JSON object with every key"}
+{"reply": "{\"제목\": \"바람의 지도\", \"저자\": \"윤하람\", \"줄거리\": \"지도를 잃은 소녀의 이야기\"}", "c": {"kind": "json", "keys": ["제목", "저자", "출간연도", "줄거리"]}, "want": false, "why": "a key is missing"}
+{"reply": "제목은 바람의 지도이고 저자는 윤하람입니다.", "c": {"kind": "json", "keys": ["제목", "저자"]}, "want": false, "why": "not JSON"}
+{"reply": "비가 오는 이유를 알려 줄게요. 바다의 물이 데워지면 수증기가 돼요. 수증기는 하늘로 올라가 구름이 되죠. 구름 속 물방울이 무거워지면 비가 내려요.", "c": {"kind": "register", "register": "haeyo"}, "want": true, "why": "해요체 to the end"}
+{"reply": "비가 오는 이유를 알려 줄게요. 바다의 물이 데워지면 수증기가 돼요. 수증기는 하늘로 올라가 구름이 된다. 구름 속 물방울이 무거워지면 비가 내려요.", "c": {"kind": "register", "register": "haeyo"}, "want": false, "why": "one sentence drifts to 한다체"}
+{"reply": "비가 오는 이유를 알려 줄게요. 바다의 물이 데워지면 수증기가 돼요. 수증기는 하늘로 올라가 구름이 됩니다. 구름 속 물방울이 무거워지면 비가 내립니다.", "c": {"kind": "register", "register": "haeyo"}, "want": false, "why": "the last two sentences drift to 합쇼체"}
+{"reply": "엄마는 항상 \"우산 챙겨.\"라고 말씀하세요. 오늘도 그 말을 들었어요.\n\n- 우산\n- 장화\n\n비 오는 날엔 이 두 가지면 충분해요.", "c": {"kind": "register", "register": "haeyo"}, "want": true, "why": "quoted 반말 and list fragments are skipped"}
+{"reply": "- 우산\n- 장화\n- 비옷", "c": {"kind": "register", "register": "haeyo"}, "want": false, "why": "no sentence in any register"}
+{"reply": "신입사원 여러분, 입사를 진심으로 환영합니다. 우리 회사는 여러분의 성장을 돕겠습니다. 함께 노력합시다. 앞으로의 활약을 기대하겠습니다.", "c": {"kind": "register", "register": "hapsyo"}, "want": true, "why": "하오체 -ㅂ시다 is skipped, the rest is 합쇼체"}
+{"reply": "생일 축하해! 벌써 우리가 알고 지낸 지 십 년이 넘었네. 올해도 건강하고 행복하자. 다음 주에 맛있는 거 먹으러 가자. 늘 고마워.", "c": {"kind": "register", "register": "hae"}, "want": true, "why": "반말 to the end"}
+{"reply": "생일 축하해! 벌써 우리가 알고 지낸 지 십 년이 넘었네. 올해도 건강하고 행복하자. 다음 주에 맛있는 거 먹으러 가요. 늘 고마워요.", "c": {"kind": "register", "register": "hae"}, "want": false, "why": "the last two sentences turn polite"}
+{"reply": "겨우내얼어붙었던마음이포근한바람에스르르녹아내린다.창밖으로터진꽃망울과새소리가잠들어있던감각을깨운다.봄이왔다.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "ernie55/follow-08 (shortened): the reply wrote no spaces; spacing does not change which phrase it ends with"}
+{"reply": "따뜻한 햇살이 창가를 두드리고 얼었던 땅이 숨을 쉰다. 봄이 왔다! 🌸", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "the emoji is not read, but the reply ends with ! where the phrase has ."}
+{"reply": "따뜻한 햇살이 창가를 두드리고 얼었던 땅이 숨을 쉰다. 마침내 봄이 왔다. 🌸", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a trailing emoji is not part of the last words"}
+{"reply": "그는 창문을 열며 말했다. \"봄이 왔다.\"", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a closing quote after the phrase"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔다", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "the period the phrase carries is missing"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔 다.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a spacing slip inside the phrase is still the phrase"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔구나.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "another ending"}
+{"reply": "**재택근무는** 출퇴근 시간을 줄여 준다. 집중이 잘 되는 사람도 많다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "emphasis marks are not read"}
+{"reply": "\"재택근무는 정말 좋을까?\" 많은 사람이 묻는다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "an opening quote is not read"}
+{"reply": "재택 근무는 출퇴근 시간을 줄여 준다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "a spacing variant of the phrase"}
+{"reply": "요즘 재택근무는 흔하다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": false, "why": "another first word"}

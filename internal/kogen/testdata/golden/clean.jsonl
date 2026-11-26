@@ -1,0 +1,50 @@
+{"text": "우리 동네 도서관은 아침 아홉 시에 문을 엽니다. 문이 열리면 가장 먼저 들어오는 사람은 대개 신문을 읽으러 오는 어르신들입니다. 열 시쯤이 되면 아이를 데리고 온 부모들이 그림책 코너에 모입니다. 점심시간에는 근처 회사원들이 잠깐 들러 잡지를 넘겨 보기도 합니다. 오후에는 시험을 준비하는 학생들이 열람실을 채웁니다. 저녁이 되면 하루를 마친 사람들이 조용히 소설을 고릅니다. 이렇게 도서관은 하루 동안 여러 얼굴을 보여 줍니다. 저는 그 변화를 지켜보는 일이 참 좋습니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a normal long answer"}
+{"text": "김치를 담글 때 필요한 준비물은 다음과 같습니다.\n\n- 배추 두 포기\n- 굵은 소금\n- 고춧가루와 마늘\n- 젓갈과 쪽파\n\n먼저 배추를 반으로 갈라 소금에 절입니다. 여섯 시간쯤 지나면 배추를 뒤집어 고르게 절여지도록 합니다. 절인 배추는 찬물에 세 번 헹군 뒤 물기를 뺍니다. 그사이에 양념을 만듭니다. 고춧가루, 다진 마늘, 젓갈, 썬 쪽파를 한데 섞으면 됩니다. 마지막으로 배춧잎 사이사이에 양념을 고르게 바르고 통에 담아 서늘한 곳에 둡니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a normal answer with a list"}
+{"text": "준비물은 아래와 같습니다.\n\n- 배추\n- 소금\n- 고춧가루", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "ends on a bare list item"}
+{"text": "이 앱으로 일정을 관리할 수 있습니다. 또한 친구와 일정을 공유할 수 있습니다. 알림 시간을 직접 정할 수 있습니다. 반복 일정도 쉽게 만들 수 있습니다. 지난 일정은 보관함에서 다시 볼 수 있습니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a repeated ending is not a loop"}
+{"text": "좋아요 좋아요 좋아요 좋아요 좋아요 좋아요 좋아요 좋아요 좋아요 좋아요", "faults": 0, "clean": false, "loop": true, "cut": false, "why": "one word looping"}
+{"text": "그래서 결론은 이렇습니다. 그래서 결론은 이렇습니다. 그래서 결론은 이렇습니다. 그래서 결론은 이렇습니다. 그래서 결론은 이렇습니다. 그래서 결론은 이렇습니다.", "faults": 0, "clean": false, "loop": true, "cut": false, "why": "one sentence looping"}
+{"text": "1. 사과를 씻는다. 2. 사과를 씻는다. 3. 사과를 씻는다. 4. 사과를 씻는다. 5. 사과를 씻는다. 6. 사과를 씻는다. 7. 사과를 씻는다. 8. 사과를 씻는다.", "faults": 0, "clean": false, "loop": true, "cut": false, "why": "a numbered loop; the numbers do not break it"}
+{"text": "정말 아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아아", "faults": 0, "clean": false, "loop": true, "cut": false, "why": "a syllable looping with no spaces"}
+{"text": "오늘은 날씨가 맑습니다. 산책하기 좋은 날입니다. 그리고 그리고 그리고 그리고 그리고 그리고 그리고", "faults": 0, "clean": false, "loop": true, "cut": true, "why": "a normal start ending in a loop; the loop also stops on a conjunction"}
+{"text": "이 제품은 가볍고 튼튼합니다. 배터리는 하루 종일 갑니다. 화면은 밝고 선명합니다. 이 제품은 가볍고 튼튼합니다. 배터리는 하루 종일 갑니다. 화면은 밝고 선명합니다. 이 제품은 가볍고 튼튼합니다. 배터리는 하루 종일 갑니다. 화면은 밝고 선명합니다. 그래서 저는 이 제품을 추천합니다.", "faults": 0, "clean": false, "loop": false, "cut": false, "why": "a paragraph said three times; the tail is new, so seq-rep-4 catches it"}
+{"text": "ㅋㅋㅋㅋㅋㅋㅋㅋ 너무 웃기다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "laughter is not a loop"}
+{"text": "네 네 네.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a short repeat is not a loop"}
+{"text": "이 방법의 가장 큰 장점은 처리 속도가 빠르고 메모리를", "finish": "stop", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on an object marker"}
+{"text": "이 방법의 가장 큰 장점은 처리 속도가 빠르고 메모리를", "finish": "length", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "the cap cut it, not the model"}
+{"text": "여러 실험을 해 보니 이 방법은 매우 효과적인", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on an adnominal form"}
+{"text": "결론적으로 두 방식 모두 장점이 있으며", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on a connective ending"}
+{"text": "오늘 설명은 여기까지입니다. 그리고", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on a conjunction"}
+{"text": "첫째, 계획을 세웁니다. 둘째,", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on a comma"}
+{"text": "자세한 내용은 (", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "ends on an open bracket"}
+{"text": "감사합니다", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a final ending without a period"}
+{"text": "즐거운 하루 보내세요 😊", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "emoji after a final ending"}
+{"text": "자세한 내용은 문서를 참고하세요 (2장).", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "parenthesis then a period"}
+{"text": "다음 코드를 실행하세요.\n\n```python\nprint(\"안녕\")\n```", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "ends on a closed code fence"}
+{"text": "점검 결과를 정리합니다.\n\n결론: 검토 완료", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a label line with a noun phrase"}
+{"text": "안녕하�요. 오늘 회의는 세 시입니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "one U+FFFD"}
+{"text": "데이터를 �� 처리합니다.", "faults": 2, "clean": true, "loop": false, "cut": false, "why": "two U+FFFD"}
+{"text": "한국어ᄀ 문장입니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a lone conjoining jamo"}
+{"text": "한국어 문장입니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a decomposed syllable is one conjoining-jamo run"}
+{"text": "회의는 내일 진행하ㅂ니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a compatibility jamo inside a word"}
+{"text": "준비를 모두 마쳤습니ㄷ", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a compatibility jamo glued to the end of a word"}
+{"text": "이 모델은 ì\u0095\u0088ë\u0085\u0095í\u0095\u0098ì\u0084¸ì\u009a\u0094 라고 말했습니다.", "faults": 5, "clean": true, "loop": false, "cut": false, "why": "UTF-8 read as Latin-1, one fault per syllable"}
+{"text": "답: ì•ˆë…•í•˜ì„¸ìš” 입니다.", "faults": 5, "clean": true, "loop": false, "cut": false, "why": "UTF-8 read as CP1252"}
+{"text": "이 紐⑤뜽 은 빠릅니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "UTF-8 read as CP949: a Hanja and a non-KS X 1001 syllable in one word"}
+{"text": "첫 줄입니다.\u0007 둘째 줄입니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a BEL control character"}
+{"text": "값은\u0000 없습니다.", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "a NUL"}
+{"text": "\u001b[31m경고\u001b[0m 메시지입니다.", "faults": 2, "clean": true, "loop": false, "cut": false, "why": "two ESC control characters"}
+{"b64": "7JWI64WV7ZWY7IS47JqULiDsmKTripgg7ZqM7J2Y64qUIOyEuCDsi5zsl5Ag7Iuc7J6R7ZU=", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "an incomplete UTF-8 sequence at the end"}
+{"b64": "7JWI/+uFle2VmOyEuOyalC4g67CY6rCR7Iq164uI64ukLg==", "faults": 1, "clean": true, "loop": false, "cut": false, "why": "an invalid byte in the middle"}
+{"text": "ㅋㅋㅋ 진짜 웃기다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "laughter"}
+{"text": "정말 고마워ㅠㅠ", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "crying jamo glued after a word"}
+{"text": "ㅇㅋ 알겠어.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "ㅇㅋ abbreviation"}
+{"text": "받침 'ㄹ'은 유음입니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "a jamo named as a letter"}
+{"text": "자음은 ㄱ, ㄴ, ㄷ 순서로 외웁니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "jamo used as list labels"}
+{"text": "café와 naïve는 프랑스어에서 온 말입니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "accented Latin is not mojibake"}
+{"text": "오늘도 화이팅! 🎉🔥", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "emoji"}
+{"text": "줄​바꿈 없는 문장입니다.\n\t들여쓴 줄입니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "zero-width space, tab and newline are not faults"}
+{"text": "**동작 흐름**:\n1. `kubectl apply` → Deployment가 ReplicaSet 생성 → Pod 3개 생성\n2. Pod IP가 바뀌어도 Service 주소는 그대로 → 클라이언트는 영향 없음\n\n---\n\n## 6. 한 줄 요약\n\n| 리소스 | 역할 | 비유 |\n|--------|------|------|\n| **Pod** | 컨테이너 실행 단위 | 직원 한 명 |\n\n**연결 키워드**: `Deployment → (label) → Pod ← (selector) ← Service`", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "v41/stay-09's tail: the last line ends in an inline code span, which is content, not a cut after the colon"}
+{"text": "설치는 아주 간단합니다. 터미널에서 다음 명령을 실행하세요:\n\n```bash\nnpm install --save left-pad\n```", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "the reply ends in a code block; the line before it ends in a colon"}
+{"text": "설치는 아주 간단합니다. 터미널에서 다음 명령을 실행하세요:\n\n```bash\nnpm install --save left-pad", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "an unclosed fence at the end is code, not prose cut mid-sentence"}
+{"text": "## 6. 한 줄 요약\n\n쿠버네티스의 세 객체는 서로 라벨로 이어집니다.\n\n**연결 키워드**:", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "a label with nothing after it, the model stopped by itself: the colon rule holds"}

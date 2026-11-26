@@ -1,0 +1,180 @@
+{"s": "오늘 회의는 오후 세 시에 시작합니다.", "want": "hapsyo", "why": "-ㅂ니다"}
+{"s": "자료는 첨부 파일로 보내 드리겠습니다.", "want": "hapsyo", "why": "-습니다"}
+{"s": "이 제품의 보증 기간은 2년입니다.", "want": "hapsyo", "why": "copula 입니다"}
+{"s": "질문이 있으십니까?", "want": "hapsyo", "why": "-ㅂ니까"}
+{"s": "다음 단계로 넘어가도 되겠습니까?", "want": "hapsyo", "why": "-습니까"}
+{"s": "신청서를 작성해 주십시오.", "want": "hapsyo", "why": "-십시오"}
+{"s": "잠시만 기다려 주십시오!", "want": "hapsyo", "why": "-십시오 with !"}
+{"s": "고객님의 소중한 의견에 감사드립니다.", "want": "hapsyo", "why": "드립니다"}
+{"s": "이상으로 발표를 마치겠습니다 🙏", "want": "hapsyo", "why": "emoji after the ending"}
+{"s": "결과는 다음과 같습니다 (표 1 참조).", "want": "hapsyo", "why": "parenthesis after the ending"}
+{"s": "그는 \"내일 보자.\"라고 말했습니다.", "want": "hapsyo", "why": "quoted 반말 inside, outer ending decides"}
+{"s": "선생님께서 “조용히 해요.”라고 하셨습니다.", "want": "hapsyo", "why": "quoted 해요체 inside curly quotes"}
+{"s": "이 기능을 API라고 부릅니다.", "want": "hapsyo", "why": "Latin word inside the sentence"}
+{"s": "자세한 내용은 공식 문서를 참고하시기 바랍니다.", "want": "hapsyo", "why": "바랍니다"}
+{"s": "그렇다면 무엇이 문제입니까?", "want": "hapsyo", "why": "입니까"}
+{"s": "저는 그렇게 생각하지 않습니다.", "want": "hapsyo", "why": "않습니다"}
+{"s": "회의실은 3층에 있습니다.", "want": "hapsyo", "why": "있습니다"}
+{"s": "여러분, 모두 수고하셨습니다!", "want": "hapsyo", "why": "-셨습니다"}
+{"s": "이 방법은 초보자에게도 쉽습니다.", "want": "hapsyo", "why": "쉽습니다"}
+{"s": "안녕히 계십시오.", "want": "hapsyo", "why": "계십시오"}
+{"s": "정말 그렇답니다.", "want": "hapsyo", "why": "-답니다"}
+{"s": "이 문제는 다음 주까지 해결될 예정입니다.", "want": "hapsyo", "why": "예정입니다"}
+{"s": "혹시 다른 의견이 있으신 분 계십니까?", "want": "hapsyo", "why": "계십니까"}
+{"s": "업데이트 후에는 반드시 재시작하십시오.", "want": "hapsyo", "why": "-하십시오"}
+{"s": "이 표는 2025년 기준입니다...", "want": "hapsyo", "why": "ellipsis after the ending"}
+{"s": "죄송합니다만 오늘은 마감되었습니다.", "want": "hapsyo", "why": "-습니다만 mid-sentence, final 되었습니다"}
+{"s": "결론적으로 두 방식 모두 장단점이 있습니다(자세한 비교는 아래).", "want": "hapsyo", "why": "glued parenthesis after the ending"}
+{"s": "처음 뵙겠습니다.", "want": "hapsyo", "why": "뵙겠습니다"}
+{"s": "이제 실제 코드를 살펴보겠습니다:", "want": "hapsyo", "why": "colon after the ending"}
+{"s": "문의 사항은 고객센터로 연락 주시기 바랍니다 😊", "want": "hapsyo", "why": "emoji, no period"}
+{"s": "예, 알겠습니다.", "want": "hapsyo", "why": "예 then 알겠습니다"}
+{"s": "1. 데이터를 먼저 백업합니다.", "want": "hapsyo", "why": "numbered list item with a predicate"}
+{"s": "결과를 print합니다.", "want": "hapsyo", "why": "Latin stem glued to 합니다"}
+{"s": "걱정하지 마십시오.", "want": "hapsyo", "why": "마십시오"}
+{"s": "오늘 날씨가 정말 좋네요.", "want": "haeyo", "why": "-네요"}
+{"s": "그 영화 벌써 봤어요?", "want": "haeyo", "why": "-어요 question"}
+{"s": "이건 제가 직접 만든 거예요.", "want": "haeyo", "why": "-예요"}
+{"s": "회의는 내일 오전이에요.", "want": "haeyo", "why": "-이에요"}
+{"s": "내일 다시 연락드릴게요.", "want": "haeyo", "why": "-ㄹ게요"}
+{"s": "그렇게 하면 훨씬 빠르죠.", "want": "haeyo", "why": "-죠"}
+{"s": "생각보다 어렵지 않군요!", "want": "haeyo", "why": "-군요"}
+{"s": "저요?", "want": "haeyo", "why": "요 on a pronoun"}
+{"s": "커피요, 아니면 차요?", "want": "haeyo", "why": "요 on a noun"}
+{"s": "왜요?", "want": "haeyo", "why": "요 on an adverb"}
+{"s": "아니요, 괜찮아요.", "want": "haeyo", "why": "괜찮아요"}
+{"s": "아뇨.", "want": "haeyo", "why": "아뇨 = 아니요"}
+{"s": "이 부분은 꼭 확인해 주세요.", "want": "haeyo", "why": "-세요"}
+{"s": "천천히 드세요 😊", "want": "haeyo", "why": "-세요 then emoji"}
+{"s": "혹시 시간 괜찮으세요?", "want": "haeyo", "why": "-으세요 question"}
+{"s": "같이 가실래요?", "want": "haeyo", "why": "-ㄹ래요"}
+{"s": "그건 좀 어려울 것 같아요(제 생각에는요).", "want": "haeyo", "why": "glued parenthesis"}
+{"s": "물을 자주 마시는 게 좋아요 ㅎㅎ", "want": "haeyo", "why": "ㅎㅎ after the ending"}
+{"s": "정말 맛있었어요ㅠㅠ", "want": "haeyo", "why": "ㅠㅠ glued after the ending"}
+{"s": "선생님이 내일 오라고 하셨어요.", "want": "haeyo", "why": "indirect quote, outer -어요"}
+{"s": "그는 \"알겠어.\"라고 대답했대요.", "want": "haeyo", "why": "quoted 반말 inside, -대요"}
+{"s": "가장 중요한 건 consistency예요.", "want": "haeyo", "why": "Latin noun then 예요"}
+{"s": "다음 명령을 실행하세요: npm install", "want": "haeyo", "why": "Latin tail after a colon"}
+{"s": "이 방법이 제일 간단하거든요.", "want": "haeyo", "why": "-거든요"}
+{"s": "그래서 제가 말씀드렸잖아요!", "want": "haeyo", "why": "-잖아요"}
+{"s": "지금 가는 중이에요~", "want": "haeyo", "why": "tilde after the ending"}
+{"s": "그럼 언제 시간이 되나요?", "want": "haeyo", "why": "-나요"}
+{"s": "이 설정은 꼭 필요해요.", "want": "haeyo", "why": "필요해요, not the noun 필요"}
+{"s": "이 단계가 제일 중요하죠.", "want": "haeyo", "why": "중요하죠"}
+{"s": "파일은 어디에 저장할까요?", "want": "haeyo", "why": "-ㄹ까요"}
+{"s": "혹시 그 소식 들으셨어요...", "want": "haeyo", "why": "ellipsis after the ending"}
+{"s": "오늘은 여기까지예요.", "want": "haeyo", "why": "까지 + 예요"}
+{"s": "그 사람은 정말 친절했는데요.", "want": "haeyo", "why": "-는데요"}
+{"s": "제가 할게요!", "want": "haeyo", "why": "-ㄹ게요"}
+{"s": "내일이요.", "want": "haeyo", "why": "noun + 이요"}
+{"s": "맞아요, 바로 그거예요 👍", "want": "haeyo", "why": "emoji after -예요"}
+{"s": "그렇지요.", "want": "haeyo", "why": "-지요"}
+{"s": "생각보다 좋더라고요.", "want": "haeyo", "why": "-더라고요"}
+{"s": "Python이요.", "want": "haeyo", "why": "Latin noun + 이요"}
+{"s": "OK예요.", "want": "haeyo", "why": "Latin + 예요"}
+{"s": "가격은 3만 원이에요.", "want": "haeyo", "why": "number unit then 이에요"}
+{"s": "이 값은 바꾸지 마세요 (기본값 유지).", "want": "haeyo", "why": "spaced parenthesis"}
+{"s": "글쎄요...", "want": "haeyo", "why": "글쎄요 with ellipsis"}
+{"s": "- 물을 충분히 마셔요", "want": "haeyo", "why": "list item with a predicate, no period"}
+{"s": "### 왜 중요할까요?", "want": "haeyo", "why": "heading that is a question"}
+{"s": "하지만 결과는 달랐습니다 — 예상과 정반대였죠.", "want": "haeyo", "why": "dash joins two clauses, the final ending decides"}
+{"s": "이 함수는 리스트를 반환한다.", "want": "hae", "why": "한다체 -ㄴ다 (plain style counts as 반말 class)"}
+{"s": "오늘 날씨 진짜 좋다.", "want": "hae", "why": "-다"}
+{"s": "이 방법은 매우 효율적이다.", "want": "hae", "why": "copula -이다"}
+{"s": "그는 어제 서울로 떠났다.", "want": "hae", "why": "-았다"}
+{"s": "너 지금 어디야?", "want": "hae", "why": "copula -야"}
+{"s": "밥 먹었어?", "want": "hae", "why": "-었어"}
+{"s": "나 이제 간다!", "want": "hae", "why": "-ㄴ다 with !"}
+{"s": "같이 가자.", "want": "hae", "why": "-자 proposal"}
+{"s": "이제 본론으로 들어가 보자.", "want": "hae", "why": "보자"}
+{"s": "그게 무슨 소리냐?", "want": "hae", "why": "-냐"}
+{"s": "숙제는 다 했니?", "want": "hae", "why": "-니 question"}
+{"s": "그럼 내가 할게.", "want": "hae", "why": "-ㄹ게"}
+{"s": "이거 진짜 맛있네.", "want": "hae", "why": "-네"}
+{"s": "생각보다 쉽구나.", "want": "hae", "why": "-구나"}
+{"s": "그렇군.", "want": "hae", "why": "-군 after 렇"}
+{"s": "그건 좀 아닌 것 같아.", "want": "hae", "why": "같아"}
+{"s": "괜찮아, 걱정하지 마.", "want": "hae", "why": "bare 마 after -지"}
+{"s": "내일 보자!", "want": "hae", "why": "보자 with !"}
+{"s": "그거 내가 먼저 말했잖아.", "want": "hae", "why": "-잖아"}
+{"s": "오늘은 좀 피곤해.", "want": "hae", "why": "-해, not a 해-noun"}
+{"s": "이거 좀 봐.", "want": "hae", "why": "봐"}
+{"s": "그 책 나한테 줘.", "want": "hae", "why": "줘"}
+{"s": "그래도 돼.", "want": "hae", "why": "돼"}
+{"s": "정말 고마워!", "want": "hae", "why": "고마워"}
+{"s": "그 얘기는 이미 들었거든.", "want": "hae", "why": "-거든"}
+{"s": "비가 와서 그런지 길이 막히더라.", "want": "hae", "why": "-더라"}
+{"s": "그는 \"감사합니다.\"라고 말했다.", "want": "hae", "why": "quoted 합쇼체 inside, outer -다"}
+{"s": "그는 “밥은 먹었니?”라고 물었다.", "want": "hae", "why": "quoted question inside, outer -다"}
+{"s": "이게 바로 핵심이지.", "want": "hae", "why": "copula -이지"}
+{"s": "너도 알지?", "want": "hae", "why": "알지"}
+{"s": "우리 같이 할래?", "want": "hae", "why": "-ㄹ래"}
+{"s": "알겠어 ㅋㅋ", "want": "hae", "why": "ㅋㅋ after the ending"}
+{"s": "진짜 대박이다 😂", "want": "hae", "why": "emoji after -다"}
+{"s": "이 문제는 다음 장에서 다룬다(3장 참고).", "want": "hae", "why": "glued parenthesis after -ㄴ다"}
+{"s": "그건 내 친구야.", "want": "hae", "why": "copula -야"}
+{"s": "한번 해 봐라.", "want": "hae", "why": "봐라 imperative"}
+{"s": "그럼 그렇게 하든가.", "want": "hae", "why": "-든가"}
+{"s": "얼른 와.", "want": "hae", "why": "와"}
+{"s": "이건 정말 important해.", "want": "hae", "why": "Latin stem glued to 해"}
+{"s": "그러니까 내일 간다고.", "want": "hae", "why": "-다고 sentence-final"}
+{"s": "그게 정말 가능하나?", "want": "hae", "why": "-나 question after 하"}
+{"s": "좋아 👍", "want": "hae", "why": "좋아 then emoji"}
+{"s": "- 매일 30분씩 운동한다", "want": "hae", "why": "list item in 한다체 개조식"}
+{"s": "안녕.", "want": "hae", "why": "반말 greeting"}
+{"s": "응.", "want": "hae", "why": "반말 yes"}
+{"s": "자세한 설명은 생략한다(지면 관계상).", "want": "hae", "why": "glued parenthesis after -ㄴ다"}
+{"s": "회의 일정 변경 완료.", "want": "skip", "why": "명사형 종결: no predicate ending"}
+{"s": "내일 오전 10시 회의 예정.", "want": "skip", "why": "명사형 종결"}
+{"s": "보고서 제출함.", "want": "skip", "why": "~함 개조식 is register-neutral"}
+{"s": "확인 결과 이상 없음.", "want": "skip", "why": "~음 개조식"}
+{"s": "서버 점검 중.", "want": "skip", "why": "noun phrase"}
+{"s": "이 과정은 정말 중요.", "want": "skip", "why": "noun 중요 ends in 요 but is not 해요체"}
+{"s": "추가 예산 필요.", "want": "skip", "why": "noun 필요"}
+{"s": "프로젝트 개요", "want": "skip", "why": "noun 개요"}
+{"s": "\"빨리 와.\"", "want": "skip", "why": "the whole sentence is quoted speech"}
+{"s": "“정말 감사합니다.”", "want": "skip", "why": "the whole sentence is quoted speech"}
+{"s": "함께 노력합시다.", "want": "skip", "why": "-ㅂ시다 is 하오체, outside the three registers"}
+{"s": "이 문을 열지 마시오.", "want": "skip", "why": "-시오 is 하오체"}
+{"s": "Let's get started!", "want": "skip", "why": "English sentence"}
+{"s": "정답은 B.", "want": "skip", "why": "ends in a Latin letter"}
+{"s": "총 3,500명.", "want": "skip", "why": "number with a counter"}
+{"s": "네.", "want": "skip", "why": "네 serves 해요체 and 합쇼체 alike"}
+{"s": "넵!", "want": "skip", "why": "casual yes, no ending"}
+{"s": "## 주요 기능 요약", "want": "skip", "why": "heading noun phrase"}
+{"s": "- 데이터 수집 및 전처리", "want": "skip", "why": "list fragment without a predicate"}
+{"s": "- 매일 30분씩 운동하기", "want": "skip", "why": "nominalised -기 list item"}
+{"s": "다양한 분야", "want": "skip", "why": "noun 분야 ends in 야"}
+{"s": "소프트웨어", "want": "skip", "why": "loanword ends in 어"}
+{"s": "영어와 한국어", "want": "skip", "why": "noun 한국어 ends in 어 after a final consonant"}
+{"s": "푸른 바다.", "want": "skip", "why": "noun 바다 ends in 다"}
+{"s": "사용자 관리자 개발자", "want": "skip", "why": "nouns ending in 자"}
+{"s": "상호 이해", "want": "skip", "why": "noun 이해 ends in 해"}
+{"s": "밝은 미래", "want": "skip", "why": "noun 미래 ends in 래"}
+{"s": "사용 금지", "want": "skip", "why": "noun 금지 ends in 지"}
+{"s": "인프라 구축과 카메라", "want": "skip", "why": "loanword ends in 라"}
+{"s": "이 표를 보면(그림 2)", "want": "skip", "why": "connective -면, clause not finished"}
+{"s": "이건 너무 비싸.", "want": "skip", "why": "contracted -아 merges into the stem (비싸); the final syllable cannot be told from a noun's (데이터, 카메라) by the ending table"}
+{"s": "나 지금 바빠.", "want": "skip", "why": "contracted -아 (바빠), undecidable by the ending table"}
+{"s": "얼른 가.", "want": "skip", "why": "contracted -아 (가), undecidable by the ending table"}
+{"s": "결론: 성능 향상", "want": "skip", "why": "label and noun phrase"}
+{"s": "예를 들어", "want": "skip", "why": "connective fragment"}
+{"s": "1단계: 환경 설정", "want": "skip", "why": "label and noun phrase"}
+{"s": "그리고", "want": "skip", "why": "conjunction alone"}
+{"s": "감사!", "want": "skip", "why": "clipped noun, no ending"}
+{"s": "오케이", "want": "skip", "why": "loan interjection"}
+{"s": "음...", "want": "skip", "why": "hesitation"}
+{"s": "그게...", "want": "skip", "why": "unfinished fragment before an ellipsis"}
+{"s": "가격은 3만 원.", "want": "skip", "why": "noun phrase with a unit"}
+{"s": "이 라이브러리의 이름은 React.", "want": "skip", "why": "ends in a Latin word"}
+{"s": "모든 사람의 의견을 존중하는 태도", "want": "skip", "why": "noun phrase ending in 태도"}
+{"s": "이 과정을 '물의 순환'이라고 한답니다.", "want": "hapsyo", "why": "v41/follow-02: -ㄴ답니다 is 하십시오할 자리의 종결 어미 (-다고 합니다), so a 해요체(-요)-only answer breaks on it"}
+{"s": "이렇게 물은 증발하고, 구름이 되고, 다시 비가 되어 내려오는 여행을 계속 반복한답니다.", "want": "hapsyo", "why": "ernie55/follow-02: -ㄴ답니다"}
+{"s": "옛날 옛적 깊은 산속에 마음씨 고운 나무꾼이 살았답니다.", "want": "hapsyo", "why": "-았답니다, the storyteller's ending, still 하십시오할 자리"}
+{"s": "우리 동네 빵집은 새벽 다섯 시에 문을 연답니다.", "want": "hapsyo", "why": "-ㄴ답니다 after a vowel stem"}
+{"s": "눈이 오는 날에는 길이 아주 미끄럽답니다.", "want": "hapsyo", "why": "-답니다 after an adjective"}
+{"s": "그 아이가 우리 반 반장이랍니다.", "want": "hapsyo", "why": "-랍니다 after 이다"}
+{"s": "내일 비가 온대요.", "want": "haeyo", "why": "-ㄴ대요, the 해요체 counterpart of -ㄴ답니다"}
+{"s": "그 아이가 우리 반 반장이래요.", "want": "haeyo", "why": "-래요, the 해요체 counterpart of -랍니다"}
+{"s": "옛날에 호랑이가 살았단다.", "want": "hae", "why": "-았단다, the 해라체 counterpart"}
+{"s": "이건 엄마가 어릴 때 쓰던 책이란다.", "want": "hae", "why": "-란다"}
