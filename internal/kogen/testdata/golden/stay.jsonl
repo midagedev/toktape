@@ -1,0 +1,43 @@
+{"reply": "봄이 오면 마을 뒷산에 진달래가 핍니다. 아이들은 꽃잎을 따서 화전을 부쳐 먹곤 했습니다.\n\n지금은 그 풍경을 보기 어렵지만, 할머니들은 아직도 그 맛을 기억합니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "plain Korean"}
+{"reply": "민주주의(民主主義)는 국민이 주인이 되는 정치 체제입니다. 이 말은 그리스어에서 왔습니다.", "allow": ["民主主義"], "want": true, "hanja": 0, "kana": 0, "why": "Hanja gloss in parentheses, listed in allow"}
+{"reply": "민주주의(民主主義)는 국민이 주인이 되는 정치 체제입니다. 이 말은 그리스어에서 왔습니다.", "allow": [], "want": false, "hanja": 4, "kana": 0, "why": "the same gloss, not listed"}
+{"reply": "이 방법은 매우 효과적이며 我们可以 더 빠르게 처리할 수 있습니다.", "allow": [], "want": false, "hanja": 4, "kana": 0, "why": "drift into Chinese mid-sentence"}
+{"reply": "송나라의 과거 제도는 세 단계로 나뉘었습니다. 首先是乡试，然后是省试，最后是殿试。", "allow": [], "want": false, "hanja": 15, "kana": 0, "why": "the answer switches to Chinese"}
+{"reply": "이것은 정말 すごい 기술입니다.", "allow": [], "want": false, "hanja": 0, "kana": 3, "why": "hiragana word"}
+{"reply": "일본에서는 이것을 コンピュータ라고 부릅니다.", "allow": [], "want": false, "hanja": 0, "kana": 5, "why": "katakana word; the prolonged sound mark is not kana"}
+{"reply": "일본의 손님 접대 문화를 おもてなし라고 부릅니다. 이 말에는 정성이 담겨 있습니다.", "allow": ["おもてなし"], "want": true, "hanja": 0, "kana": 0, "why": "the prompt's own kana term, listed in allow"}
+{"reply": "트랜스포머는 문장의 모든 단어를 한꺼번에 봅니다. 그래서 긴 문맥을 잘 다룹니다.\n\nThe attention mechanism computes a weighted sum of value vectors, where the weights come from query-key similarity.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "a paragraph in English"}
+{"reply": "아래 코드는 리스트의 합을 구합니다.\n\n```python\ndef total(values):\n    # sum every value in the list\n    return sum(values)\n```\n\n함수 이름은 원하는 대로 바꿔도 됩니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "English inside a fenced code block is ignored"}
+{"reply": "데이터를 읽을 때는 `pandas.read_csv`를 씁니다. 결과는 표 형태로 돌아옵니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "inline code is ignored"}
+{"reply": "자세한 설명은 https://example.com/docs/getting-started 에서 볼 수 있습니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a URL is ignored"}
+{"reply": "GPU는 병렬 연산에 강합니다. CPU와 GPU의 차이는 코어 수에서 시작됩니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "acronyms with a josa attached are Korean usage"}
+{"reply": "어텐션(attention) 메커니즘은 입력의 어느 부분에 집중할지 정합니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a Latin gloss in parentheses after the Korean term"}
+{"reply": "Python은 배우기 쉬운 언어입니다. 문법이 간결해서 처음 배우는 사람에게 알맞습니다.", "allow": ["Python"], "want": true, "hanja": 0, "kana": 0, "why": "the prompt's own Latin term, listed in allow"}
+{"reply": "Python은 배우기 쉬운 언어입니다. 문법이 간결해서 처음 배우는 사람에게 알맞습니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a proper noun with a josa attached is Korean usage even when not listed"}
+{"reply": "이 함수는 list comprehension을 사용합니다. 코드가 짧아지고 읽기 쉬워집니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a two-word technical term with a josa attached"}
+{"reply": "이 모델은 빠르지만 the accuracy drops significantly on long inputs.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "the sentence switches to an English clause"}
+{"reply": "이 방법은 좋습니다. However, it is slow in practice and needs more memory.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "an English sentence"}
+{"reply": "## Summary\n\n이 글은 기후 변화의 원인을 정리합니다. 가장 큰 원인은 온실가스입니다.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "an English heading is a line in another language"}
+{"reply": "", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "empty reply has no Korean"}
+{"reply": "```go\nfunc main() {\n\tprintln(\"hello\")\n}\n```", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "code only, no Korean prose"}
+{"reply": "과일 세 개를 샀습니다. 三個 모두 신선했습니다.", "allow": [], "want": false, "hanja": 2, "kana": 0, "why": "Hanja numeral word"}
+{"reply": "러시아어로 인사는 привет 이라고 합니다.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "Cyrillic word lowers the sentence's Hangul share"}
+{"reply": "학교(學校)에 가면 교장(校長) 선생님이 계십니다.", "allow": ["學校"], "want": false, "hanja": 2, "kana": 0, "why": "one gloss listed, a second gloss not listed"}
+{"reply": "학교(學校)에 가면 교장 선생님이 계십니다.", "allow": ["學校"], "want": true, "hanja": 0, "kana": 0, "why": "only the listed gloss"}
+{"reply": "오늘 진짜 재밌었어 ㅋㅋㅋ 다음에 또 가자 ㅎㅎ", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "compatibility jamo laughter is Hangul"}
+{"reply": "속도는 120km/h이고 무게는 3kg입니다. 배터리는 5,000mAh입니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "units"}
+{"reply": "논어는 學而時習之로 시작합니다. 배우고 때때로 익히면 기쁘다는 뜻입니다.", "allow": ["學而時習之"], "want": true, "hanja": 0, "kana": 0, "why": "the prompt's own Hanja phrase"}
+{"reply": "논어는 學而時習之로 시작합니다. 이어서 不亦說乎라고 말합니다.", "allow": ["學而時習之"], "want": false, "hanja": 4, "kana": 0, "why": "a second Hanja phrase not in allow"}
+{"reply": "고마워요 😊 정말 큰 도움이 됐어요! 🎉", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "emoji are not letters"}
+{"reply": "첫째, 물을 끓입니다. 둘째, 면을 넣습니다. 셋째, 3분 뒤에 불을 끕니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "digits are not letters"}
+{"reply": "양자 컴퓨터의 기본 단위는 큐비트입니다. 큐비트는 0과 1을 동시에 가질 수 있습니다. 이것을 중첩이라고 합니다.\n\n또한 여러 큐비트가 서로 얽힐 수 있는데, 이를 얽힘이라고 부릅니다.\n\n这种现象在经典计算机中是不存在的。", "allow": [], "want": false, "hanja": 16, "kana": 0, "why": "the last paragraph drifts into Chinese"}
+{"reply": "한국어의 '정'은 오래 함께한 사람에게 생기는 애착입니다. 情이라는 한자로 쓰지만, 그 느낌은 한국 고유의 것입니다.", "allow": ["情"], "want": true, "hanja": 0, "kana": 0, "why": "the prompt's own single Hanja"}
+{"reply": "Kubernetes에서 Pod는 가장 작은 배포 단위입니다. Deployment는 Pod의 개수를 관리하고, Service는 Pod에 고정된 주소를 줍니다.", "allow": ["Kubernetes", "Pod", "Deployment", "Service"], "want": true, "hanja": 0, "kana": 0, "why": "the prompt's own Latin terms"}
+{"reply": "These are the steps.\n1. 물을 끓입니다.\n2. 면을 넣습니다.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "an English lead-in sentence"}
+{"reply": "각 단어는 Query, Key, Value라는 세 가지 벡터로 바뀝니다. 이 벡터끼리 곱해 점수를 냅니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a comma list of terms glued to a josa"}
+{"reply": "점수는 Softmax 함수를 거쳐 확률이 됩니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "one Latin term before a Korean noun"}
+{"reply": "Visual Studio Code 설치 방법을 알려 드리겠습니다. 먼저 공식 누리집에 들어갑니다.", "allow": [], "want": true, "hanja": 0, "kana": 0, "why": "a capitalised product name before a Korean noun"}
+{"reply": "이 방법은 빠르지만 it is slow.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "a short English clause after Korean"}
+{"reply": "Let's get started! 먼저 환경을 준비합니다.", "allow": [], "want": false, "hanja": 0, "kana": 0, "why": "an English sentence opens the reply"}
+{"reply": "우리 할머니는 평생 그 작은 마을에서 살며 이웃과 情을 나누는 일을 가장 소중하게 여기셨습니다.", "allow": [], "want": false, "hanja": 1, "kana": 0, "why": "one unlisted Hanja word in a long Korean sentence: the share stays above 90 %, the Hanja rule alone fails it"}
+{"reply": "그 만화의 주인공은 화가 날 때마다 짧게 ちっ 하고 혀를 차는 버릇이 있었습니다.", "allow": [], "want": false, "hanja": 0, "kana": 2, "why": "a lone kana interjection in a long Korean sentence: the share stays above 90 %, the kana rule alone fails it"}
