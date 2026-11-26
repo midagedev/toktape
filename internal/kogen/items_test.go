@@ -351,6 +351,8 @@ func TestLoadRefuses(t *testing.T) {
 		"bad register":         `{"version": "v", "items": [{"id": "follow-01", "family": "follow", "prompt": "p", "follow": [{"kind": "register", "register": "hao"}]}]}`,
 		"source not in prompt": `{"version": "v", "items": [{"id": "facts-01", "family": "facts", "prompt": "p", "source": "` +
 			strings.Repeat("가", 160) + `", "facts": [{"id": "a", "kind": "name", "forms": ["가"]}, {"id": "b", "kind": "name", "forms": ["가"]}, {"id": "c", "kind": "name", "forms": ["가"]}, {"id": "d", "kind": "name", "forms": ["가"]}]}]}`,
+		"unknown cited language":    `{"version": "v", "items": [{"id": "stay-01", "family": "stay", "prompt": "p", "cites": ["ko"]}]}`,
+		"cited twice":               `{"version": "v", "items": [{"id": "stay-01", "family": "stay", "prompt": "p", "cites": ["zh", "zh"]}]}`,
 		"constraint on a stay item": `{"version": "v", "items": [{"id": "stay-01", "family": "stay", "prompt": "p", "follow": [{"kind": "include", "words": ["a"]}]}]}`,
 	} {
 		if _, err := load([]byte(raw)); err == nil {

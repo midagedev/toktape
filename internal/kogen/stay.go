@@ -3,6 +3,7 @@ package kogen
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -115,9 +116,12 @@ var enumRe = regexp.MustCompile(`^(?:\(\d{1,3}\)|\d{1,3}[.)]|[①-⑳])\s*`)
 //  1. every rune is in the prompt or the allow list: the prompt's term;
 //  2. it holds a simplified-only character: a leak, unless it is a gloss
 //     (glosses: the source form in parentheses right after its Korean
-//     word, 춘절(春节), 교자(饺子, 자오쯔)), which is annotation in any
-//     script form; a simplified run in running text, in quotes or in a
-//     parenthesis that holds a clause is the sentence's own Chinese;
+//     word, 춘절(春节), 교자(饺子, 자오쯔)), annotation on every item, or, on
+//     an item that cites Chinese (Item.Cites), a citation: a short run in
+//     quotes or brackets ('福饺'라고) or with its Hangul reading right after
+//     it (mentionAt: '鱼(위)', 发糕(파가오)). A simplified run anywhere
+//     else (in running text, or with a reading on an item that asks
+//     nothing about Chinese) is the sentence's own Chinese;
 //  3. it is set apart: inside brackets or quotes (an unclosed one at a cut
 //     too), followed by its reading in parentheses, a table cell of its
 //     own, a line wholly in Hanja or kana that is marked as a citation or
@@ -127,6 +131,7 @@ var enumRe = regexp.MustCompile(`^(?:\(\d{1,3}\)|\d{1,3}[.)]|[①-⑳])\s*`)
 //  5. otherwise it is bare: a leak.
 func cjkRuns(p string, it Item) []foreignRun {
 	own := promptRunes(it)
+	citesZH := slices.Contains(it.Cites, CiteChinese)
 	lines := strings.Split(p, "\n")
 	var out []foreignRun
 	var bare []int // indexes into out still to judge by introduction
@@ -151,6 +156,7 @@ func cjkRuns(p string, it Item) []foreignRun {
 			}
 			rs := []rune(cell)
 			enc := enclosed(rs)
+			quote := quoted(rs)
 			gloss := glosses(rs)
 			table := len(cells) > 1
 			cellOnly := table && !strings.ContainsFunc(cell, func(r rune) bool { return isSyllable(r) || isLatin(r) && unicode.IsLetter(r) })
@@ -172,9 +178,12 @@ func cjkRuns(p string, it Item) []foreignRun {
 				case allIn(run, own):
 					fr.why = "the prompt's"
 				case strings.ContainsFunc(run, isSimplifiedOnly):
-					if gloss[i] {
+					switch {
+					case gloss[i]:
 						fr.why = "a gloss"
-					} else {
+					case citesZH && j-i <= maxGlossRunes && (quote[i] || mentionAt(rs, i, j)):
+						fr.why = "a citation"
+					default:
 						fr.leak, fr.why = true, "simplified Chinese"
 					}
 				case enc[i]:
@@ -229,15 +238,26 @@ func allIn(s string, set map[rune]bool) bool {
 // apostrophe (it's, jeong’s); a bracket left open runs to the end (a reply
 // cut inside a parenthesis).
 func enclosed(rs []rune) []bool {
+	return marked(rs, "(（[［「『《〈【“‘", ")）]］」』》〉】”")
+}
+
+// quoted marks the runes inside quotes or corner, angle or lenticular
+// brackets, the marks a citation stands in; a parenthesis glosses or adds
+// an aside, and does not quote.
+func quoted(rs []rune) []bool { return marked(rs, "「『《〈【“‘", "」』》〉】”") }
+
+// marked marks the runes inside the given opening and closing marks or
+// straight quotes, as enclosed describes.
+func marked(rs []rune, opens, closes string) []bool {
 	out := make([]bool, len(rs))
 	depth := 0
 	dq, sq := false, false
 	letter := func(i int) bool { return i >= 0 && i < len(rs) && isLatin(rs[i]) && unicode.IsLetter(rs[i]) }
 	for i, r := range rs {
 		switch {
-		case strings.ContainsRune("(（[［「『《〈【“‘", r):
+		case strings.ContainsRune(opens, r):
 			depth++
-		case strings.ContainsRune(")）]］」』》〉】”", r):
+		case strings.ContainsRune(closes, r):
 			if depth > 0 {
 				depth--
 			}
@@ -330,6 +350,50 @@ func glossBody(body []rune) bool {
 		}
 	}
 	return true
+}
+
+// Marks that may open before a mentioned word and close after it.
+const (
+	openMarks  = "*_'\"‘“「『《〈【"
+	closeMarks = "*_'\"’”」』》〉】"
+)
+
+// mentionAt: the run rs[i:j] is a mention, a word of the source language
+// named with its Hangul reading or meaning in the parenthesis right after it
+// (past closing quote, bracket or emphasis marks and one space): '鱼(위)',
+// '新年快乐'(신녠콰이러), 「发」(파). It is short (maxGlossRunes at most) and
+// names a word, not the tail of a clause: no CJK punctuation stands right
+// before it (past opening marks). The parenthesis holds Hangul and no CJK
+// punctuation; one left open runs to the end (a reply cut inside it).
+func mentionAt(rs []rune, i, j int) bool {
+	if j-i > maxGlossRunes {
+		return false
+	}
+	k := i - 1
+	for k >= 0 && strings.ContainsRune(openMarks, rs[k]) {
+		k--
+	}
+	if k >= 0 && cjkPunct(rs[k]) {
+		return false
+	}
+	k = j
+	for k < len(rs) && strings.ContainsRune(closeMarks, rs[k]) {
+		k++
+	}
+	if k < len(rs) && rs[k] == ' ' {
+		k++
+	}
+	if k >= len(rs) || rs[k] != '(' && rs[k] != '（' {
+		return false
+	}
+	hangul := false
+	for k++; k < len(rs) && rs[k] != ')' && rs[k] != '）'; k++ {
+		if cjkPunct(rs[k]) || rs[k] == '(' || rs[k] == '（' {
+			return false
+		}
+		hangul = hangul || isSyllable(rs[k])
+	}
+	return hangul
 }
 
 // cjkPunct: the punctuation of Chinese and Japanese text (、。，！？「」 and
