@@ -24,7 +24,7 @@ var itemsFile []byte
 // rulesRevision names the scorers' rules. It changes with any rule change
 // that moves a verdict on the golden set, as the file's version changes
 // with any item change; Revision carries both.
-const rulesRevision = "rules.2"
+const rulesRevision = "rules.3"
 
 var loaded = mustLoad(itemsFile)
 
