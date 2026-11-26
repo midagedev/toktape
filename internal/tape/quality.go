@@ -133,6 +133,104 @@ type EvalRecord struct {
 	Elapsed          time.Duration `json:"elapsed"`
 	// Error is set when the item got no answer; such an item is not in N.
 	Error string `json:"error,omitempty"`
+
+	// Family groups a suite's items ("tool-io", "fix", "build" of the agent
+	// suite; "stay", "follow", "facts", "clean" of kogen); "" when the suite
+	// has none.
+	Family string `json:"family,omitempty"`
+	// Trial counts an item's repeats from 0. A suite that sends an item once
+	// leaves it 0.
+	Trial int `json:"trial,omitempty"`
+	// Metrics are the item's measured values by name, for a scorer whose
+	// result is a number and not only a verdict (a fraction of Hangul
+	// sentences, facts kept of facts asked). Scores stays the verdict.
+	Metrics map[string]float64 `json:"metrics,omitempty"`
+	// Turns are the requests of an agent episode, in order; nil on a
+	// single-request item, whose one request is Request. On an episode
+	// Request is the first turn's body and Content the last turn's.
+	Turns []AgentTurn `json:"turns,omitempty"`
+	// Outcome is an episode's one ending, an Outcome* value; "" on a
+	// single-request item.
+	Outcome string `json:"outcome,omitempty"`
+}
+
+// Values of EvalRecord.Outcome: every episode ends in exactly one.
+const (
+	OutcomePass   = "pass"    // done was called and the checker passed
+	OutcomeFormat = "format"  // ended or stalled on a call the server or the loop could not read
+	OutcomeBudget = "budget"  // a turn, wall or token cap, or the same call three times running
+	OutcomeWrong  = "wrong"   // done was called and the checker failed
+	OutcomeNoDone = "no-done" // the model stopped calling tools without done
+	OutcomeEnv    = "env"     // the sandbox or the server failed; not in N
+)
+
+// Values of AgentCall.Validity, each one step further than the last.
+const (
+	CallMalformed = "malformed" // arguments are not JSON, or the tool has no such name
+	CallSchema    = "schema"    // JSON of a known tool, a required argument missing or of another type
+	CallRefused   = "refused"   // well-formed and to schema; the tool refused it (a path outside the workspace)
+	CallExecuted  = "executed"  // the tool ran; its own exit code is in Result
+)
+
+// AgentCall is one tool call of a turn, as the response carried it.
+type AgentCall struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // the raw string, unparsed
+	Validity  string `json:"validity"`  // Call*
+	// Result is what the loop sent back as the tool message, cut to the
+	// length the model was given.
+	Result  string        `json:"result,omitempty"`
+	Elapsed time.Duration `json:"elapsed,omitempty"` // the tool's own run
+}
+
+// AgentTurn is one request of an agent episode and what came back.
+type AgentTurn struct {
+	// Request is the body sent, byte for byte; a reader rebuilds the
+	// conversation from it.
+	Request   json.RawMessage `json:"request"`
+	Content   string          `json:"content,omitempty"`
+	Reasoning string          `json:"reasoning,omitempty"`
+	Calls     []AgentCall     `json:"calls,omitempty"`
+	// FinishReason is the server's ("stop", "tool_calls", "length"); ""
+	// when it sent none.
+	FinishReason string `json:"finish_reason,omitempty"`
+	// CallAsText is true when the response had no tool_calls entry and its
+	// content reads as a call.
+	CallAsText       bool          `json:"call_as_text,omitempty"`
+	PromptTokens     int           `json:"prompt_tokens,omitempty"`
+	CachedTokens     int           `json:"cached_tokens,omitempty"` // of PromptTokens, when the server says
+	CompletionTokens int           `json:"completion_tokens,omitempty"`
+	SentAt           time.Duration `json:"sent_at"`
+	Elapsed          time.Duration `json:"elapsed"`
+	Error            string        `json:"error,omitempty"`
+}
+
+// AgentSuiteSummary is the episode side of an agent suite's summary.
+type AgentSuiteSummary struct {
+	// The pins every episode ran under.
+	ToolMode  string `json:"tool_mode"` // "native" or "text"
+	MaxTurns  int    `json:"max_turns"`
+	Trials    int    `json:"trials"` // per task, as asked
+	PromptSHA string `json:"prompt_sha256"`
+	// Tasks is the task count; N of the suite summary counts episodes.
+	Tasks int `json:"tasks"`
+	// PassAll counts the tasks whose every trial passed, over TasksAll, the
+	// tasks that ran every asked trial.
+	PassAll  int `json:"pass_all"`
+	TasksAll int `json:"tasks_all"`
+	// Outcomes counts episodes by Outcome* value.
+	Outcomes map[string]int `json:"outcomes"`
+	// Calls counts tool calls by Call* value over every episode.
+	Calls map[string]int `json:"calls"`
+	// CallAsText counts the turns whose call came back as text.
+	CallAsText   int `json:"call_as_text"`
+	PromptTokens int `json:"prompt_tokens"`
+	CachedTokens int `json:"cached_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	// MedianTurns and MedianWall are over passing episodes; 0 with none.
+	MedianTurns float64       `json:"median_turns"`
+	MedianWall  time.Duration `json:"median_wall"`
 }
 
 // EvalSuiteSummary is one suite (and variant) of an eval run.
@@ -150,6 +248,13 @@ type EvalSuiteSummary struct {
 	ParseFail    int     `json:"parse_fail"`
 	Errors       int     `json:"errors"`
 	ThinkLeak    int     `json:"think_leak"`
+	// Family is set on a per-family row of a suite that has families; ""
+	// on the suite's own row.
+	Family string `json:"family,omitempty"`
+	// Metrics are the suite's means of EvalRecord.Metrics by name.
+	Metrics map[string]float64 `json:"metrics,omitempty"`
+	// Agent is the episode side of an agent suite; nil on every other.
+	Agent *AgentSuiteSummary `json:"agent,omitempty"`
 }
 
 // EvalSummary is an eval run's summary (ModeEval), nil on every other tape.
