@@ -485,6 +485,13 @@ func newEpisodeDirs(workRoot string) (*episodeDirs, error) {
 	if err != nil {
 		return nil, err
 	}
+	// MkdirTemp makes 0700, and a sandbox that runs as another user (nobody,
+	// when toktape is root) must pass through the episode directory to reach
+	// the workspace and the checker's files.
+	if err := os.Chmod(root, 0o755); err != nil {
+		os.RemoveAll(root)
+		return nil, err
+	}
 	d := &episodeDirs{root: root, work: filepath.Join(root, "work"), check: filepath.Join(root, "check")}
 	for _, p := range []string{d.work, d.check} {
 		if err := os.Mkdir(p, 0o755); err != nil {

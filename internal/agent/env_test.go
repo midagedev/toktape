@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -61,5 +62,29 @@ func TestHostEnvRunsAndTimesOut(t *testing.T) {
 	res, err = UnsandboxedEnv().Run(context.Background(), RunSpec{Work: dir, Script: "sleep 30", Timeout: 200e6})
 	if err != nil || !res.TimedOut {
 		t.Errorf("%+v %v", res, err)
+	}
+}
+
+// TestEpisodeDirsAreTraversable: a sandbox that runs as another user (nobody,
+// under a root toktape) must reach the workspace and the checker's files; the
+// root-run namespace sandbox failed on a 0700 episode directory.
+func TestEpisodeDirsAreTraversable(t *testing.T) {
+	d, err := newEpisodeDirs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := instance(t, "tool-io-1")
+	if err := materialise(d, inst); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{d.root, d.work, d.check, d.check + "/check.py"} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := os.FileMode(0o005) // others: read and, for a directory, search
+		if fi.Mode().Perm()&want != want && fi.IsDir() || !fi.IsDir() && fi.Mode().Perm()&0o004 == 0 {
+			t.Errorf("%s is %v: not reachable by another user", p, fi.Mode())
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -259,14 +260,19 @@ func openEnv(ctx context.Context, cfg EnvConfig, m machine) (Env, string, error)
 // A container tool in a VM that shares only the home directory otherwise
 // mounts a temp directory empty, and every task would fail for it.
 func checked(ctx context.Context, env Env, root string) (Env, string, error) {
-	dir, err := os.MkdirTemp(root, "probe-")
+	if k := env.Kind(); k == EnvNobodyNoNet || (k == EnvContainer && env.(*containerEnv).nobody) {
+		if err := reachableByOthers(root); err != nil {
+			return nil, "", fmt.Errorf("%w: %v", ErrNoSandbox, err)
+		}
+	}
+	// The probe uses the episode layout, so a directory the sandbox's user
+	// cannot pass through fails here and not in every task.
+	ep, err := newEpisodeDirs(root)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %v", ErrNoSandbox, err)
 	}
-	defer os.RemoveAll(dir)
-	if err := os.Chmod(dir, 0o777); err != nil {
-		return nil, "", err
-	}
+	defer ep.remove()
+	dir := ep.work
 	const sentinel = "toktape-agent-probe"
 	if err := os.WriteFile(dir+"/in", []byte(sentinel), 0o644); err != nil {
 		return nil, "", err
@@ -297,7 +303,13 @@ func clip(s string, n int) string {
 
 // workRoot is the directory the episodes live under, created if absent.
 func workRoot(given string) (string, error) {
-	if given == "" {
+	switch {
+	case given != "":
+	case os.Geteuid() == 0:
+		// A private home (0700) cannot be walked by the user a root toktape
+		// drops the scripts to; the temp area can.
+		given = "/var/tmp/toktape-agent"
+	default:
 		cache, err := os.UserCacheDir()
 		if err != nil {
 			return "", fmt.Errorf("no cache directory for the episode workspaces: %w (pass --work-root)", err)
@@ -308,4 +320,26 @@ func workRoot(given string) (string, error) {
 		return "", err
 	}
 	return given, nil
+}
+
+// reachableByOthers checks that every directory from the root of the
+// filesystem down to dir can be searched by a user that is not its owner: the
+// scripts of a root toktape run as nobody and open files by absolute path.
+func reachableByOthers(dir string) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	for p := abs; ; p = filepath.Dir(p) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if fi.Mode().Perm()&0o001 == 0 {
+			return fmt.Errorf("%s (%v) cannot be searched by the user the scripts run as; pass --work-root under a world-searchable directory such as /var/tmp", p, fi.Mode().Perm())
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
