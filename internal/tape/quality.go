@@ -134,6 +134,23 @@ type EvalRecord struct {
 	// Error is set when the item got no answer; such an item is not in N.
 	Error string `json:"error,omitempty"`
 
+	// FinishReason is the server's for the item's one request ("stop",
+	// "length"); "" when it sent none or on an episode (its turns hold
+	// theirs).
+	FinishReason string `json:"finish_reason,omitempty"`
+	// ReasoningTokens is the reasoning part of CompletionTokens as the
+	// server reported it; ReasoningKnown is false when it reported none, and
+	// then the count is unknown, not zero.
+	ReasoningTokens int  `json:"reasoning_tokens,omitempty"`
+	ReasoningKnown  bool `json:"reasoning_known,omitempty"`
+	// NoAnswer is true when the reply held reasoning and no answer text (the
+	// cap ran out inside the reasoning, or the model stopped there). Such an
+	// item is in N and scored as not correct, and counted apart.
+	NoAnswer bool `json:"no_answer,omitempty"`
+	// FirstAnswer is the time from send to the first byte of answer text
+	// (after any reasoning); 0 when the request was not streamed.
+	FirstAnswer time.Duration `json:"first_answer,omitempty"`
+
 	// Family groups a suite's items ("tool-io", "fix", "build" of the agent
 	// suite; "stay", "follow", "facts", "clean" of kogen); "" when the suite
 	// has none.
@@ -191,7 +208,11 @@ type AgentTurn struct {
 	Request   json.RawMessage `json:"request"`
 	Content   string          `json:"content,omitempty"`
 	Reasoning string          `json:"reasoning,omitempty"`
-	Calls     []AgentCall     `json:"calls,omitempty"`
+	// ReasoningTokens is the reasoning part of CompletionTokens when the
+	// server reported it (ReasoningKnown).
+	ReasoningTokens int         `json:"reasoning_tokens,omitempty"`
+	ReasoningKnown  bool        `json:"reasoning_known,omitempty"`
+	Calls           []AgentCall `json:"calls,omitempty"`
 	// FinishReason is the server's ("stop", "tool_calls", "length"); ""
 	// when it sent none.
 	FinishReason string `json:"finish_reason,omitempty"`
@@ -257,13 +278,38 @@ type EvalSuiteSummary struct {
 	Agent *AgentSuiteSummary `json:"agent,omitempty"`
 }
 
+// Values of EvalSummary.Thinking besides a server's own level names.
+const (
+	ThinkingDefault = "default"
+	ThinkingOff     = "off"
+)
+
 // EvalSummary is an eval run's summary (ModeEval), nil on every other tape.
 type EvalSummary struct {
 	Suites []EvalSuiteSummary `json:"suites"`
 	// The request settings every item was sent with.
 	Temperature float64 `json:"temperature"`
 	Seed        int     `json:"seed"`
-	Thinking    string  `json:"thinking"` // "off", or what the server allowed
+	// Thinking is the mode the run asked for: ThinkingDefault (no switch
+	// sent: the model as the server serves it), ThinkingOff, or a level name
+	// the server lists. What came back is in the Reasoning* fields: an "off"
+	// that a server could not honour still shows its reasoning there.
+	Thinking string `json:"thinking"`
+	// MaxTokens is the cap every request carried, reasoning and answer
+	// together.
+	MaxTokens int `json:"max_tokens,omitempty"`
+	// ReasoningItems counts the items whose reply carried reasoning;
+	// ReasoningTokens and OutputTokens are sums over the items the server
+	// reported usage for (ReasoningKnown counts those; with 0 the share is
+	// unknown and prints as n/a).
+	ReasoningItems  int `json:"reasoning_items,omitempty"`
+	ReasoningKnown  int `json:"reasoning_known,omitempty"`
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	OutputTokens    int `json:"output_tokens,omitempty"`
+	// CapHits counts the items that ended on the token cap; NoAnswer those
+	// with reasoning and no answer text.
+	CapHits  int `json:"cap_hits,omitempty"`
+	NoAnswer int `json:"no_answer,omitempty"`
 	// Sandbox says how model-written code ran ("container", "nobody-nonet").
 	// "" on a run with no code suite.
 	Sandbox string `json:"sandbox,omitempty"`
