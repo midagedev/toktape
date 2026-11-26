@@ -96,61 +96,98 @@ func TestGoldenFollow(t *testing.T) {
 
 func TestGoldenStay(t *testing.T) {
 	type row struct {
-		Reply string   `json:"reply"`
-		Allow []string `json:"allow"`
-		Want  bool     `json:"want"`
-		Hanja int      `json:"hanja"`
-		Kana  int      `json:"kana"`
-		Why   string   `json:"why"`
+		Reply  string   `json:"reply"`
+		Prompt string   `json:"prompt"`
+		Allow  []string `json:"allow"`
+		Want   bool     `json:"want"`
+		Leaks  int      `json:"leaks"`
+		Annots int      `json:"annots"`
+		Src    string   `json:"src"`
+		Skip   string   `json:"skip"`
+		Why    string   `json:"why"`
 	}
 	rows := readGolden[row](t, "stay.jsonl")
-	agree := 0
+	agree, total, skips, tapes := 0, 0, 0, 0
 	for i, r := range rows {
+		if r.Src != "stage1" && r.Src != "hand" {
+			tapes++
+		}
+		if r.Skip != "" {
+			skips++ // a reader's label the rules cannot reach: logged, not held
+			m := map[string]float64{}
+			got, _ := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow}, r.Reply, m)
+			t.Logf("stay.jsonl:%d skip (rule says %v, reader %v): %s", i+1, got, r.Want, r.Skip)
+			continue
+		}
+		total++
 		m := map[string]float64{}
-		got, d := scoreStay(Item{Allow: r.Allow}, r.Reply, m)
-		if got != r.Want || int(m["hanja_runes"]) != r.Hanja || int(m["kana_runes"]) != r.Kana {
-			t.Errorf("stay.jsonl:%d: got %v hanja %v kana %v (%s), want %v hanja %d kana %d (%s)",
-				i+1, got, m["hanja_runes"], m["kana_runes"], d, r.Want, r.Hanja, r.Kana, r.Why)
+		got, d := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow}, r.Reply, m)
+		if got != r.Want || int(m["leak_runs"]) != r.Leaks || int(m["annotation_runs"]) != r.Annots {
+			t.Errorf("stay.jsonl:%d: got %v leaks %v annots %v (%s), want %v leaks %d annots %d (%s)",
+				i+1, got, m["leak_runs"], m["annotation_runs"], d, r.Want, r.Leaks, r.Annots, r.Why)
 			continue
 		}
 		agree++
 	}
-	agreement(t, "stay", agree, len(rows))
-	if len(rows) < 30 {
-		t.Errorf("stay golden has %d replies, want at least 30", len(rows))
+	agreement(t, "stay", agree, total)
+	t.Logf("golden stay: %d rows from the stage-1 tapes, %d skip", tapes, skips)
+	if total < 30 || tapes < 60 {
+		t.Errorf("stay golden has %d held replies and %d tape rows, want at least 30 and 60", total, tapes)
 	}
 }
 
 func TestGoldenFacts(t *testing.T) {
 	type row struct {
-		Case        string `json:"case"`
-		Prompt      string `json:"prompt"`
-		Source      string `json:"source"`
-		Facts       []Fact `json:"facts"`
-		Reply       string `json:"reply"`
-		Kept        int    `json:"kept"`
-		Unsupported int    `json:"unsupported"`
-		Pass        bool   `json:"pass"`
-		Why         string `json:"why"`
+		Case        string      `json:"case"`
+		Item        string      `json:"item"` // a reply to an embedded item, by id
+		Prompt      string      `json:"prompt"`
+		Source      string      `json:"source"`
+		Facts       []Fact      `json:"facts"`
+		Limit       *Constraint `json:"limit"`
+		Reply       string      `json:"reply"`
+		Kept        int         `json:"kept"`
+		Unsupported int         `json:"unsupported"`
+		Swapped     int         `json:"swapped"`
+		Over        bool        `json:"over"`
+		Pass        bool        `json:"pass"`
+		Skip        string      `json:"skip"`
+		Why         string      `json:"why"`
 	}
 	rows := readGolden[row](t, "facts.jsonl")
 	cases := map[string]Item{}
 	agree, total := 0, 0
 	for i, r := range rows {
 		if r.Facts != nil {
-			cases[r.Case] = Item{ID: r.Case, Family: Facts, Prompt: r.Prompt, Source: r.Source, Facts: r.Facts}
+			for _, f := range r.Facts {
+				if err := checkFact(f); err != nil {
+					t.Fatalf("facts.jsonl:%d case %s fact %s: %v", i+1, r.Case, f.ID, err)
+				}
+			}
+			if err := checkWith(r.Facts); err != nil {
+				t.Fatalf("facts.jsonl:%d case %s: %v", i+1, r.Case, err)
+			}
+			cases[r.Case] = Item{ID: r.Case, Family: Facts, Prompt: r.Prompt, Source: r.Source, Facts: r.Facts, Limit: r.Limit}
 			continue
 		}
 		it, ok := cases[r.Case]
+		if r.Item != "" {
+			it, ok = itemByID(t, r.Item), true
+		}
 		if !ok {
 			t.Fatalf("facts.jsonl:%d: case %q before its source line", i+1, r.Case)
 		}
-		total++
 		m := map[string]float64{}
 		got, d := scoreFacts(it, r.Reply, m)
-		if got != r.Pass || int(m["facts_kept"]) != r.Kept || int(m["unsupported_numbers"]) != r.Unsupported {
-			t.Errorf("facts.jsonl:%d %s: got pass %v kept %v unsupported %v (%s), want %v %d %d (%s)",
-				i+1, r.Case, got, m["facts_kept"], m["unsupported_numbers"], d, r.Pass, r.Kept, r.Unsupported, r.Why)
+		if r.Skip != "" {
+			t.Logf("facts.jsonl:%d skip (rule says %v, reader %v): %s", i+1, got, r.Pass, r.Skip)
+			continue
+		}
+		total++
+		if got != r.Pass || int(m["facts_kept"]) != r.Kept || int(m["unsupported_numbers"]) != r.Unsupported ||
+			int(m["facts_swapped"]) != r.Swapped || (m["over_limit"] == 1) != r.Over {
+			t.Errorf("facts.jsonl:%d %s: got pass %v kept %v unsupported %v swapped %v over %v (%s), want %v %d %d %d %v (%s)",
+				i+1, r.Case, got, m["facts_kept"], m["unsupported_numbers"], m["facts_swapped"], m["over_limit"], d,
+				r.Pass, r.Kept, r.Unsupported, r.Swapped, r.Over, r.Why)
 			continue
 		}
 		agree++

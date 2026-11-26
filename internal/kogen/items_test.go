@@ -5,32 +5,50 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestItemsShape(t *testing.T) {
 	items := Items()
-	if len(items) != 40 {
-		t.Fatalf("%d items, want 40", len(items))
+	if len(items) != 80 {
+		t.Fatalf("%d items, want 80", len(items))
 	}
 	per := map[string]int{}
-	register := 0
+	register, long := 0, 0
 	for _, it := range items {
 		per[it.Family]++
+		reg, minSent := false, 0
 		for _, c := range it.Follow {
 			if c.Kind == KindRegister {
-				register++
+				reg = true
+			}
+			if c.Kind == KindSentences {
+				minSent = c.Min
+			}
+		}
+		if reg {
+			register++
+			if minSent >= 15 {
+				long++
+			}
+		}
+		if it.Family == Facts {
+			n := utf8.RuneCountInString(it.Source)
+			if n < 600 || n > 1200 || len(it.Facts) < 8 || len(it.Facts) > 12 || it.Limit == nil {
+				t.Errorf("%s: %d characters, %d facts, limit %v: want 600 to 1200, 8 to 12 and a limit", it.ID, n, len(it.Facts), it.Limit)
 			}
 		}
 	}
 	for _, f := range Families {
-		if per[f] != 10 {
-			t.Errorf("family %s has %d items, want 10", f, per[f])
+		if per[f] != 20 {
+			t.Errorf("family %s has %d items, want 20", f, per[f])
 		}
 	}
-	if register != 4 {
-		t.Errorf("%d register items, want 4", register)
+	if register != 6 || long != 1 {
+		t.Errorf("%d register items, %d of them asking 15 sentences or more; want 6 and 1", register, long)
 	}
 	sum := sha256.Sum256(itemsFile)
 	if SHA256 != hex.EncodeToString(sum[:]) {
@@ -41,21 +59,46 @@ func TestItemsShape(t *testing.T) {
 	}
 }
 
-// Every number a facts source writes in digits is one of its facts: the
-// source scored as its own summary keeps every fact and has no unsupported
-// number. A source with an unlisted number fails here.
+// Every number a facts source writes in digits is one of its facts, and
+// every value sits where its subject is: the source scored as its own
+// summary keeps every fact, has no unsupported number and swaps nothing.
+// It fails only on the length limit, so copying the passage does not pass.
 func TestFactsSourceIsItsOwnSummary(t *testing.T) {
 	for _, it := range Items() {
 		if it.Family != Facts {
 			continue
 		}
 		r := Score(it, it.Source, "stop")
-		if !r.Scores[Facts] || r.Metrics["facts_kept"] != r.Metrics["facts_total"] || r.Metrics["unsupported_numbers"] != 0 {
-			t.Errorf("%s: the source as a reply: %v kept %v/%v unsupported %v (%s)", it.ID, r.Scores[Facts],
-				r.Metrics["facts_kept"], r.Metrics["facts_total"], r.Metrics["unsupported_numbers"], r.Detail)
+		if r.Scores[Facts] || r.Metrics["over_limit"] != 1 || r.Metrics["facts_kept"] != r.Metrics["facts_total"] ||
+			r.Metrics["unsupported_numbers"] != 0 || r.Metrics["facts_swapped"] != 0 {
+			t.Errorf("%s: the source as a reply: %v over %v kept %v/%v unsupported %v swapped %v (%s)", it.ID, r.Scores[Facts],
+				r.Metrics["over_limit"], r.Metrics["facts_kept"], r.Metrics["facts_total"], r.Metrics["unsupported_numbers"],
+				r.Metrics["facts_swapped"], r.Detail)
 		}
 		if !r.Scores[Stay] || !r.Scores[Health] {
 			t.Errorf("%s: the source fails stay or health: %s", it.ID, r.Detail)
+		}
+	}
+}
+
+// Each facts item has a faithful summary inside its limit, and it passes:
+// the item asks for something a careful reader can write.
+func TestFactsReferenceSummaryPasses(t *testing.T) {
+	refs := map[string]string{}
+	for _, r := range readGolden[struct{ ID, Reply string }](t, filepath.Join("..", "facts-ref.jsonl")) {
+		refs[r.ID] = r.Reply
+	}
+	for _, it := range Items() {
+		if it.Family != Facts {
+			continue
+		}
+		ref, ok := refs[it.ID]
+		if !ok {
+			t.Errorf("%s: no reference summary", it.ID)
+			continue
+		}
+		if r := Score(it, ref, "stop"); !r.Pass || !r.Scores[Stay] || !r.Scores[Clean] {
+			t.Errorf("%s: the reference summary fails: kept %v/%v (%s)", it.ID, r.Metrics["facts_kept"], r.Metrics["facts_total"], r.Detail)
 		}
 	}
 }

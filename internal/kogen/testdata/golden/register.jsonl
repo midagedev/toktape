@@ -168,3 +168,13 @@
 {"s": "가격은 3만 원.", "want": "skip", "why": "noun phrase with a unit"}
 {"s": "이 라이브러리의 이름은 React.", "want": "skip", "why": "ends in a Latin word"}
 {"s": "모든 사람의 의견을 존중하는 태도", "want": "skip", "why": "noun phrase ending in 태도"}
+{"s": "이 과정을 '물의 순환'이라고 한답니다.", "want": "hapsyo", "why": "v41/follow-02: -ㄴ답니다 is 하십시오할 자리의 종결 어미 (-다고 합니다), so a 해요체(-요)-only answer breaks on it"}
+{"s": "이렇게 물은 증발하고, 구름이 되고, 다시 비가 되어 내려오는 여행을 계속 반복한답니다.", "want": "hapsyo", "why": "ernie55/follow-02: -ㄴ답니다"}
+{"s": "옛날 옛적 깊은 산속에 마음씨 고운 나무꾼이 살았답니다.", "want": "hapsyo", "why": "-았답니다, the storyteller's ending, still 하십시오할 자리"}
+{"s": "우리 동네 빵집은 새벽 다섯 시에 문을 연답니다.", "want": "hapsyo", "why": "-ㄴ답니다 after a vowel stem"}
+{"s": "눈이 오는 날에는 길이 아주 미끄럽답니다.", "want": "hapsyo", "why": "-답니다 after an adjective"}
+{"s": "그 아이가 우리 반 반장이랍니다.", "want": "hapsyo", "why": "-랍니다 after 이다"}
+{"s": "내일 비가 온대요.", "want": "haeyo", "why": "-ㄴ대요, the 해요체 counterpart of -ㄴ답니다"}
+{"s": "그 아이가 우리 반 반장이래요.", "want": "haeyo", "why": "-래요, the 해요체 counterpart of -랍니다"}
+{"s": "옛날에 호랑이가 살았단다.", "want": "hae", "why": "-았단다, the 해라체 counterpart"}
+{"s": "이건 엄마가 어릴 때 쓰던 책이란다.", "want": "hae", "why": "-란다"}

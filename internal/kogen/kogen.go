@@ -57,6 +57,11 @@ type Item struct {
 	// in digits in Source is one of them, so a reply's number that matches
 	// none was not in the source.
 	Facts []Fact `json:"facts,omitempty"`
+	// Limit is the summary's length limit the prompt states (family facts,
+	// kind chars or sentences, Max set): a faithful summary inside it must
+	// choose, and the Must facts are the ones it cannot drop. A reply over
+	// it fails, so copying the source does not pass.
+	Limit *Constraint `json:"limit,omitempty"`
 }
 
 // Constraint kinds.
@@ -108,6 +113,15 @@ type Fact struct {
 	Forms []string `json:"forms,omitempty"`
 	// Must facts decide the verdict; the others only count in facts_kept.
 	Must bool `json:"must,omitempty"`
+	// Unit is Value's unit, a key of unitDefs ("km", "kg", "ha", "min"):
+	// a reply may state the value in another unit of its dimension
+	// (3,500m for 3.5km), and one of another dimension does not state it.
+	Unit string `json:"unit,omitempty"`
+	// With names the fact's subject, its first word the subject's id: the
+	// entity, role or event the value belongs to (두리상사, 부소장, 출시). A
+	// value the reply anchors to another fact's subject is swapped, not
+	// kept. Facts of one subject carry the same With list.
+	With []string `json:"with,omitempty"`
 }
 
 // Result is what Score found.

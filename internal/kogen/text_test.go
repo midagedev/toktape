@@ -148,7 +148,47 @@ func TestSinoForms(t *testing.T) {
 	if f := sinoForms(3); f != nil {
 		t.Errorf("sinoForms(3) = %q: a lone digit is a word first", f)
 	}
-	if hasSino("삼백사십 명", "사십") || !hasSino("삼백사십 명", "삼백사십") {
-		t.Error("hasSino matched inside a longer numeral")
+	if len(sinoAt("삼백사십 명", "사십")) != 0 || len(sinoAt("삼백사십 명", "삼백사십")) != 1 {
+		t.Error("sinoAt matched inside a longer numeral")
+	}
+}
+
+// TestSimplifiedOnly pins the table's size and its edges: simplified-only
+// characters in, the traditional forms, the Japanese shinjitai and the
+// characters both scripts share out.
+func TestSimplifiedOnly(t *testing.T) {
+	n := 0
+	for r := rune(0x4E00); r < 0xA000; r++ {
+		if isSimplifiedOnly(r) {
+			n++
+		}
+	}
+	if n != simplifiedOnlyCount {
+		t.Errorf("%d simplified-only characters, want %d", n, simplifiedOnlyCount)
+	}
+	for _, r := range "频运时举夹驾驶间动为们这说" {
+		if !isSimplifiedOnly(r) {
+			t.Errorf("%c is simplified-only", r)
+		}
+	}
+	for _, r := range "頻運時舉夾駕駛間動為們這說会号点栄繁行科站全新的正常一方學" {
+		if isSimplifiedOnly(r) {
+			t.Errorf("%c is not simplified-only", r)
+		}
+	}
+}
+
+// TestReadUnit: units after a number, and the words that only look like one.
+func TestReadUnit(t *testing.T) {
+	for _, c := range []struct {
+		s, unit string
+	}{
+		{"3.5km 구간", "km"}, {"3,500미터", "m"}, {"12 ha", "ha"}, {"4만 2천 제곱미터", "m2"}, {"30분 동안", "min"},
+		{"2시간", "h"}, {"5,000mAh", ""}, {"120km/h", ""}, {"3분의 1", ""}, {"1분기", ""}, {"7명", ""},
+	} {
+		ns := extractNumbers(c.s)
+		if len(ns) == 0 || ns[0].unit != c.unit {
+			t.Errorf("%q: numbers %+v, want unit %q", c.s, ns, c.unit)
+		}
 	}
 }

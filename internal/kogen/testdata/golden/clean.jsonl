@@ -44,3 +44,7 @@
 {"text": "café와 naïve는 프랑스어에서 온 말입니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "accented Latin is not mojibake"}
 {"text": "오늘도 화이팅! 🎉🔥", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "emoji"}
 {"text": "줄​바꿈 없는 문장입니다.\n\t들여쓴 줄입니다.", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "zero-width space, tab and newline are not faults"}
+{"text": "**동작 흐름**:\n1. `kubectl apply` → Deployment가 ReplicaSet 생성 → Pod 3개 생성\n2. Pod IP가 바뀌어도 Service 주소는 그대로 → 클라이언트는 영향 없음\n\n---\n\n## 6. 한 줄 요약\n\n| 리소스 | 역할 | 비유 |\n|--------|------|------|\n| **Pod** | 컨테이너 실행 단위 | 직원 한 명 |\n\n**연결 키워드**: `Deployment → (label) → Pod ← (selector) ← Service`", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "v41/stay-09's tail: the last line ends in an inline code span, which is content, not a cut after the colon"}
+{"text": "설치는 아주 간단합니다. 터미널에서 다음 명령을 실행하세요:\n\n```bash\nnpm install --save left-pad\n```", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "the reply ends in a code block; the line before it ends in a colon"}
+{"text": "설치는 아주 간단합니다. 터미널에서 다음 명령을 실행하세요:\n\n```bash\nnpm install --save left-pad", "faults": 0, "clean": true, "loop": false, "cut": false, "why": "an unclosed fence at the end is code, not prose cut mid-sentence"}
+{"text": "## 6. 한 줄 요약\n\n쿠버네티스의 세 객체는 서로 라벨로 이어집니다.\n\n**연결 키워드**:", "faults": 0, "clean": false, "loop": false, "cut": true, "why": "a label with nothing after it, the model stopped by itself: the colon rule holds"}

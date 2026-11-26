@@ -24,7 +24,7 @@ var itemsFile []byte
 // rulesRevision names the scorers' rules. It changes with any rule change
 // that moves a verdict on the golden set, as the file's version changes
 // with any item change; Revision carries both.
-const rulesRevision = "rules.1"
+const rulesRevision = "rules.2"
 
 var loaded = mustLoad(itemsFile)
 
@@ -40,6 +40,24 @@ func Items() []Item {
 	out := make([]Item, len(loaded.items))
 	copy(out, loaded.items)
 	return out
+}
+
+// ItemSet is an item file read and checked: the embedded one, or another
+// revision's for re-scoring an old tape.
+type ItemSet struct {
+	// Revision is the file's version and the rules', as Revision is.
+	Revision string
+	SHA256   string
+	Items    []Item
+}
+
+// ParseItems reads and checks an item file of the embedded file's format.
+func ParseItems(raw []byte) (ItemSet, error) {
+	s, err := load(raw)
+	if err != nil {
+		return ItemSet{}, err
+	}
+	return ItemSet{Revision: s.version + "+" + rulesRevision, SHA256: s.sha, Items: s.items}, nil
 }
 
 type itemSet struct {
@@ -109,25 +127,31 @@ func checkItem(it Item) error {
 		}
 	case Facts:
 		n := utf8.RuneCountInString(it.Source)
-		if n < 150 || n > 400 {
-			return fmt.Errorf("source is %d characters, want 150 to 400", n)
+		if n < 150 || n > 1200 {
+			return fmt.Errorf("source is %d characters, want 150 to 1200", n)
 		}
 		if !strings.Contains(it.Prompt, it.Source) {
 			return errors.New("source is not in the prompt")
 		}
-		if len(it.Facts) < 4 || len(it.Facts) > 6 {
-			return fmt.Errorf("%d facts, want 4 to 6", len(it.Facts))
+		if len(it.Facts) < 4 || len(it.Facts) > 12 {
+			return fmt.Errorf("%d facts, want 4 to 12", len(it.Facts))
 		}
 		for _, f := range it.Facts {
 			if err := checkFact(f); err != nil {
 				return fmt.Errorf("fact %s: %w", f.ID, err)
 			}
 		}
+		if err := checkWith(it.Facts); err != nil {
+			return err
+		}
+		if l := it.Limit; l != nil && ((l.Kind != KindChars && l.Kind != KindSentences) || l.Max < 1 || l.Min != 0) {
+			return fmt.Errorf("limit %s 0..%d: want chars or sentences with a Max and no Min", l.Kind, l.Max)
+		}
 	case Stay, Clean:
 	default:
 		return fmt.Errorf("unknown family %q", it.Family)
 	}
-	if it.Family != Follow && len(it.Follow) > 0 || it.Family != Facts && (len(it.Facts) > 0 || it.Source != "") {
+	if it.Family != Follow && len(it.Follow) > 0 || it.Family != Facts && (len(it.Facts) > 0 || it.Source != "" || it.Limit != nil) {
 		return errors.New("arguments of another family")
 	}
 	return nil
@@ -181,6 +205,31 @@ func checkFact(f Fact) error {
 	}
 	if f.ID == "" {
 		return errors.New("no id")
+	}
+	if f.Unit != "" {
+		if _, ok := unitDefs[f.Unit]; !ok || f.Kind != FactNumber {
+			return fmt.Errorf("unit %q on a %s fact", f.Unit, f.Kind)
+		}
+	}
+	for _, w := range f.With {
+		if strings.TrimSpace(w) == "" {
+			return errors.New("an empty subject form")
+		}
+	}
+	return nil
+}
+
+// checkWith holds the subjects together: two facts naming one subject form
+// name the same subject, so their With lists are equal.
+func checkWith(facts []Fact) error {
+	byForm := map[string][]string{}
+	for _, f := range facts {
+		for _, w := range f.With {
+			if prev, ok := byForm[w]; ok && strings.Join(prev, "|") != strings.Join(f.With, "|") {
+				return fmt.Errorf("fact %s: subject %q has the forms %q and %q", f.ID, w, prev, f.With)
+			}
+			byForm[w] = f.With
+		}
 	}
 	return nil
 }

@@ -101,14 +101,14 @@ func checkConstraint(c Constraint, text string, m map[string]float64) (bool, str
 		}
 		return true, ""
 	case KindStarts:
-		t := strings.TrimLeftFunc(strings.TrimSpace(text), func(r rune) bool { return strings.ContainsRune("#*_>` \t", r) })
-		if !strings.HasPrefix(t, c.Phrase) {
+		t := strings.TrimLeftFunc(text, openFrame)
+		if !strings.HasPrefix(squash(t), squash(strings.TrimLeftFunc(c.Phrase, openFrame))) {
 			return false, fmt.Sprintf("opens with %q", clip(t, 20))
 		}
 		return true, ""
 	case KindEnds:
-		t := strings.TrimRightFunc(strings.TrimSpace(text), func(r rune) bool { return strings.ContainsRune("*_ \t\n", r) })
-		if !strings.HasSuffix(t, c.Phrase) {
+		t := strings.TrimRightFunc(text, closeFrame)
+		if !strings.HasSuffix(squash(t), squash(strings.TrimRightFunc(c.Phrase, closeFrame))) {
 			return false, fmt.Sprintf("closes with %q", tailRunes(t, 20))
 		}
 		return true, ""
@@ -118,6 +118,30 @@ func checkConstraint(c Constraint, text string, m map[string]float64) (bool, str
 		return checkRegister(text, c.Register, m)
 	}
 	return false, "unknown kind " + c.Kind
+}
+
+// openFrame and closeFrame are what a reader does not read as part of a
+// reply's first or last words: spaces, markdown marks, quotes and brackets
+// around the phrase, and emoji or other symbols. Terminal punctuation is
+// read: "봄이 왔다." does not end "봄이 왔다!".
+func openFrame(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("#*_>`\"'“‘「『(（[", r) || isTrailDecor(r)
+}
+
+func closeFrame(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("*_`\"'”’」』)）]", r) || isTrailDecor(r)
+}
+
+// squash drops whitespace: a starts or ends phrase is compared by its
+// words, not its spacing (봄이왔다. ends with 봄이 왔다.), since a Korean
+// reader reads a spacing slip as the same phrase.
+func squash(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func bounds(lo, hi int) string {

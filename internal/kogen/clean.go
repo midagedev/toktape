@@ -160,7 +160,7 @@ func scoreClean(text, finishReason string, m map[string]float64) (bool, string) 
 	ws := words(p) // list markers and bare numbers hold no letter: a numbered loop is still a loop
 	rep := seqRep(ws, 4)
 	loop := tailLoop(ws, p)
-	cut := finishReason != "length" && cutEnd(p)
+	cut := finishReason != "length" && !endsInCode(text) && cutEnd(p)
 	m["seq_rep_4"] = rep
 	m["tail_loop"] = float64(loop)
 	m["cut_end"] = 0
@@ -233,6 +233,34 @@ func repeats(n, period int, eq func(a, b int) bool) int {
 func lastLine(p string) string {
 	lines := strings.Split(strings.TrimRight(p, " \t\n"), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// endsInCode reports whether the reply's last line is code: a fenced
+// block (closed or not) or a line ending in an inline code span. prose()
+// blanks code, so without this the line before a block, or a label before
+// its span ("**연결 키워드**: `A → B`"), would read as the reply's end.
+func endsInCode(text string) bool {
+	fence, last, lastFenced := "", "", false
+	for _, ln := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(ln)
+		if fence != "" {
+			if strings.HasPrefix(t, fence) && strings.TrimSpace(strings.TrimLeft(t, fence[:1])) == "" {
+				fence = ""
+			}
+			if t != "" {
+				last, lastFenced = t, true
+			}
+			continue
+		}
+		if f := fenceOf(t); f != "" {
+			fence, last, lastFenced = f, t, true
+			continue
+		}
+		if t != "" {
+			last, lastFenced = t, false
+		}
+	}
+	return lastFenced || strings.HasSuffix(last, "`")
 }
 
 // cutMarks end a word that cannot end a sentence: object and source

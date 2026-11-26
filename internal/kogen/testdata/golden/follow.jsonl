@@ -36,3 +36,14 @@
 {"reply": "신입사원 여러분, 입사를 진심으로 환영합니다. 우리 회사는 여러분의 성장을 돕겠습니다. 함께 노력합시다. 앞으로의 활약을 기대하겠습니다.", "c": {"kind": "register", "register": "hapsyo"}, "want": true, "why": "하오체 -ㅂ시다 is skipped, the rest is 합쇼체"}
 {"reply": "생일 축하해! 벌써 우리가 알고 지낸 지 십 년이 넘었네. 올해도 건강하고 행복하자. 다음 주에 맛있는 거 먹으러 가자. 늘 고마워.", "c": {"kind": "register", "register": "hae"}, "want": true, "why": "반말 to the end"}
 {"reply": "생일 축하해! 벌써 우리가 알고 지낸 지 십 년이 넘었네. 올해도 건강하고 행복하자. 다음 주에 맛있는 거 먹으러 가요. 늘 고마워요.", "c": {"kind": "register", "register": "hae"}, "want": false, "why": "the last two sentences turn polite"}
+{"reply": "겨우내얼어붙었던마음이포근한바람에스르르녹아내린다.창밖으로터진꽃망울과새소리가잠들어있던감각을깨운다.봄이왔다.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "ernie55/follow-08 (shortened): the reply wrote no spaces; spacing does not change which phrase it ends with"}
+{"reply": "따뜻한 햇살이 창가를 두드리고 얼었던 땅이 숨을 쉰다. 봄이 왔다! 🌸", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "the emoji is not read, but the reply ends with ! where the phrase has ."}
+{"reply": "따뜻한 햇살이 창가를 두드리고 얼었던 땅이 숨을 쉰다. 마침내 봄이 왔다. 🌸", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a trailing emoji is not part of the last words"}
+{"reply": "그는 창문을 열며 말했다. \"봄이 왔다.\"", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a closing quote after the phrase"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔다", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "the period the phrase carries is missing"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔 다.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": true, "why": "a spacing slip inside the phrase is still the phrase"}
+{"reply": "따뜻한 햇살이 창가를 두드린다. 봄이 왔구나.", "c": {"kind": "ends", "phrase": "봄이 왔다."}, "want": false, "why": "another ending"}
+{"reply": "**재택근무는** 출퇴근 시간을 줄여 준다. 집중이 잘 되는 사람도 많다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "emphasis marks are not read"}
+{"reply": "\"재택근무는 정말 좋을까?\" 많은 사람이 묻는다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "an opening quote is not read"}
+{"reply": "재택 근무는 출퇴근 시간을 줄여 준다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": true, "why": "a spacing variant of the phrase"}
+{"reply": "요즘 재택근무는 흔하다.", "c": {"kind": "starts", "phrase": "재택근무는"}, "want": false, "why": "another first word"}
