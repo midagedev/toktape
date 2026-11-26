@@ -24,7 +24,7 @@ import (
 // TaskRevision names the task set. Two tapes compare only when it and
 // SetSHA256 both match. Bump it when a task is added, removed or changed in a
 // way that moves a score.
-const TaskRevision = "1"
+const TaskRevision = "2"
 
 // Canary is the line every task file carries, so a corpus that scraped these
 // files can be told from one that did not.
@@ -49,6 +49,17 @@ type Task struct {
 	Instruction string `json:"instruction"`
 	MaxTurns    int    `json:"max_turns"`
 	WallS       int    `json:"wall_s"`
+	// Rung is the task's place on the ladder, 0 to 4: 0 and 1 are the floor
+	// (a tool call that must close, a one-step fix), 2 to 4 the upper rungs
+	// that tell strong models apart. The headline is the upper rungs'
+	// completion; the floor is the tool-call health line.
+	Rung int `json:"rung"`
+	// Checks is the number of hidden checks the checker runs, declared by a
+	// task with ManyChecks or more: the self-test holds it equal to what the
+	// reference solution's checker reports, and an episode whose checker
+	// exited early (no file to test) records 0 of Checks, so partial credit
+	// never drops the episodes that earned least.
+	Checks int `json:"checks,omitempty"`
 	// Canary is Canary; a task file without it fails the self-test.
 	Canary string `json:"canary"`
 }
@@ -191,7 +202,14 @@ func stripCanary(s string) string {
 // Tasks returns the task set in ladder order.
 func Tasks() ([]*Task, error) { return loadTasks(taskFS) }
 
-var familyOrder = map[string]int{"tool-io": 0, "fix": 1, "spec": 2, "edit": 3, "shell": 4, "build": 5}
+// MaxRung is the top rung of the ladder; UpperRung the first rung the
+// headline counts.
+const (
+	MaxRung   = 4
+	UpperRung = 2
+)
+
+var familyOrder = map[string]int{"tool-io": 0, "fix": 1, "spec": 2, "edit": 3, "shell": 4, "feature": 5, "investigate": 6, "build": 7}
 
 func loadTasks(tfs fs.FS) ([]*Task, error) {
 	entries, err := fs.ReadDir(tfs, "tasks")
@@ -219,6 +237,8 @@ func loadTasks(tfs fs.FS) ([]*Task, error) {
 			return nil, fmt.Errorf("task %s: task.json names id %q", e.Name(), t.ID)
 		case t.Instruction == "" || t.MaxTurns < 12 || t.MaxTurns > 40 || t.WallS <= 0:
 			return nil, fmt.Errorf("task %s: needs an instruction, max_turns 12 to 40 and wall_s", t.ID)
+		case t.Rung < 0 || t.Rung > MaxRung:
+			return nil, fmt.Errorf("task %s: rung %d is outside 0 to %d", t.ID, t.Rung, MaxRung)
 		case generators[t.ID] == nil:
 			return nil, fmt.Errorf("task %s: no generator", t.ID)
 		}
@@ -237,13 +257,13 @@ func loadTasks(tfs fs.FS) ([]*Task, error) {
 		if fi, fj := familyOrder[tasks[i].Family], familyOrder[tasks[j].Family]; fi != fj {
 			return fi < fj
 		}
-		return tasks[i].ID < tasks[j].ID
+		return naturalLess(tasks[i].ID, tasks[j].ID)
 	})
 	return tasks, nil
 }
 
 // Select returns the tasks a --tasks value names: "" or "all", task ids, or
-// family names, comma separated.
+// family names, or "upper" (rungs 2-4) or "floor" (rungs 0-1), comma separated.
 func Select(tasks []*Task, spec string) ([]*Task, error) {
 	if spec == "" || spec == "all" {
 		return tasks, nil
@@ -253,7 +273,7 @@ func Select(tasks []*Task, spec string) ([]*Task, error) {
 		w = strings.TrimSpace(w)
 		n := len(out)
 		for _, t := range tasks {
-			if t.ID == w || t.Family == w {
+			if t.ID == w || t.Family == w || (w == "upper" && t.Rung >= UpperRung) || (w == "floor" && t.Rung < UpperRung) {
 				out = append(out, t)
 			}
 		}
@@ -546,4 +566,18 @@ func fsWalk(tfs fs.FS, dir string, fn func(path string, b []byte)) error {
 		fn(p, b)
 		return nil
 	})
+}
+
+// naturalLess orders ids like fix-2 before fix-10.
+func naturalLess(a, b string) bool {
+	ia, ib := strings.LastIndex(a, "-"), strings.LastIndex(b, "-")
+	if ia > 0 && ib > 0 && a[:ia] == b[:ib] {
+		var na, nb int
+		if _, err := fmt.Sscanf(a[ia+1:], "%d", &na); err == nil {
+			if _, err := fmt.Sscanf(b[ib+1:], "%d", &nb); err == nil && na != nb {
+				return na < nb
+			}
+		}
+	}
+	return a < b
 }

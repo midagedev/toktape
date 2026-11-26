@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -15,33 +16,91 @@ type RunOptions struct {
 	// the same task asked again, so what differs between them is the
 	// model's sampling (the request seed), not the names in the files.
 	FixtureSeed uint64
+	// Budget is the run's wall budget: no episode starts once it is spent.
+	// An episode in flight runs to its own wall cap (so a run may end up to
+	// one cap past the budget). 0 means no budget.
+	Budget time.Duration
 	// Progress is called after every episode.
 	Progress func(tape.EvalRecord)
+}
+
+// Skip is an episode a run did not start.
+type Skip struct {
+	TaskID, Family string
+	Trial          int
+}
+
+// RunResult is a run's records and what it left out.
+type RunResult struct {
+	Records []tape.EvalRecord
+	// Skipped are the episodes never started, in run order; BudgetHit is
+	// true when the budget (and not an interrupt) is why.
+	Skipped   []Skip
+	BudgetHit bool
+	Elapsed   time.Duration
+}
+
+// SkippedByFamily counts the skipped episodes by family.
+func (r *RunResult) SkippedByFamily() map[string]int {
+	m := map[string]int{}
+	for _, s := range r.Skipped {
+		m[s.Family]++
+	}
+	return m
 }
 
 // Run runs the episodes trial by trial (every task's trial 0 before any
 // trial 1, so a first-trial figure exists early and a stopped run still has
 // one). A cancelled ctx returns the records so far and ctx's error.
 func (c *Config) Run(ctx context.Context, o RunOptions) ([]tape.EvalRecord, error) {
+	res, err := c.RunBudgeted(ctx, o)
+	return res.Records, err
+}
+
+// RunBudgeted is Run that also reports the episodes it left out, whether the
+// budget or an interrupt stopped it. Reaching the budget is not an error.
+func (c *Config) RunBudgeted(ctx context.Context, o RunOptions) (*RunResult, error) {
 	if o.Trials < 1 {
 		o.Trials = 1
 	}
-	var recs []tape.EvalRecord
+	res := &RunResult{}
+	started := time.Now()
+	defer func() { res.Elapsed = time.Since(started) }()
+	type item struct {
+		t     *Task
+		trial int
+	}
+	var queue []item
 	for trial := 0; trial < o.Trials; trial++ {
 		for _, t := range o.Tasks {
-			if err := ctx.Err(); err != nil {
-				return recs, err
-			}
-			inst, err := t.Instantiate(o.FixtureSeed)
-			if err != nil {
-				return recs, err
-			}
-			rec := c.RunEpisode(ctx, inst, trial, len(recs))
-			recs = append(recs, rec)
-			if o.Progress != nil {
-				o.Progress(rec)
-			}
+			queue = append(queue, item{t, trial})
 		}
 	}
-	return recs, nil
+	skipFrom := func(i int) {
+		for _, it := range queue[i:] {
+			res.Skipped = append(res.Skipped, Skip{TaskID: it.t.ID, Family: it.t.Family, Trial: it.trial})
+		}
+	}
+	for i, it := range queue {
+		if err := ctx.Err(); err != nil {
+			skipFrom(i)
+			return res, err
+		}
+		if o.Budget > 0 && time.Since(started) >= o.Budget {
+			res.BudgetHit = true
+			skipFrom(i)
+			return res, nil
+		}
+		inst, err := it.t.Instantiate(o.FixtureSeed)
+		if err != nil {
+			skipFrom(i)
+			return res, err
+		}
+		rec := c.RunEpisode(ctx, inst, it.trial, len(res.Records))
+		res.Records = append(res.Records, rec)
+		if o.Progress != nil {
+			o.Progress(rec)
+		}
+	}
+	return res, nil
 }
