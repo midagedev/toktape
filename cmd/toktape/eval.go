@@ -26,11 +26,14 @@ Usage:
   toktape eval --paired A.toktape B.toktape
 
   Sends each item of the suites, one at a time, to /v1/chat/completions at
-  temperature 0 and seed 0 with thinking off (reasoning_effort "none" and
-  chat_template_kwargs.enable_thinking false), and scores the reply by a fixed
-  rule: the answer letter for KMMLU and MMLU-Pro, the model's code run against
-  HumanEval's base tests and HumanEval+'s plus tests. The card prints each
-  suite's accuracy with its Wilson 95 % interval. The items are fetched from
+  temperature 0 and seed 0, and scores the reply by a fixed rule: the answer
+  letter for KMMLU and MMLU-Pro, the model's code run against HumanEval's base
+  tests and HumanEval+'s plus tests, the four Korean rule scorers for kogen.
+  By default no thinking switch is sent, so the run measures the model as the
+  server serves it; only the answer is scored, and the reasoning is counted
+  (what came back is on the card, never what was only asked). The card prints
+  each suite's accuracy with its Wilson 95 % interval, and beside it the cost
+  per item and the items that ended on the token cap or had no answer text. The items are fetched from
   Hugging Face at pinned revisions on first use, cached under ~/.toktape/cache/
   eval, and are the same items for everyone: the tape records their hash.
 
@@ -45,16 +48,33 @@ Usage:
 Flags:
   --url URL             server to attach to (default: discover)
   --model NAME          "model" to send (default: the model the server reports)
-  --suite LIST          kmmlu,mmlupro,humaneval (default: all three)
+  --suites LIST         kmmlu,mmlupro,humaneval (default: those three) and kogen,
+                        the Korean generation suite (asked for by name);
+                        --suite is the same flag
+  --thinking MODE       default (the default): send no thinking switch.
+                        off: send reasoning_effort "none" and
+                        chat_template_kwargs.enable_thinking false.
+                        LEVEL: send reasoning_effort LEVEL, a level the
+                        server's /props lists (reasoning_effort_levels).
+                        max: the highest listed level. The mode is part of
+                        the row's name, and two tapes pair only in the same
+                        mode
+  --max-tokens N        the cap of every request, reasoning and answer
+                        together (default 16384)
+  --budget D            the run's wall limit (default none): no item starts
+                        after it, and the items left are named per suite; an
+                        item in flight finishes, within --request-timeout
   --limit N             the first N items of each suite, a mixed subset
                         (default 0 = every item)
   --data-dir DIR        read prepared kmmlu.jsonl, mmlupro.jsonl and
                         humaneval.jsonl (and MANIFEST.json) instead of fetching
-  --allow-no-switch     run a server whose chat template cannot turn thinking
-                        off (/props thinking_off is neither or low_effort);
-                        every item records think_leak
-  --request-timeout D   per request (default 30m); a connection error, 429 and
-                        5xx are retried four times, other errors end the item
+  --allow-no-switch     with --thinking off, run a server whose chat template
+                        cannot turn thinking off (/props thinking_off is
+                        neither or low_effort); every item records think_leak
+  --request-timeout D   per item, the wall limit of one request (default 30m);
+                        a request that reaches it is not retried. A
+                        connection error, 429 and 5xx are retried four
+                        times, other errors end the item
   --test-timeout D      per HumanEval test run (default 20s)
   --sandbox MODE        auto (default: a container, else Linux namespaces),
                         container or userns
@@ -84,6 +104,10 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	url := fs.String("url", "", "server base URL (default: discover)")
 	model := fs.String("model", "", "model to send")
 	suiteList := fs.String("suite", strings.Join(eval.Suites, ","), "suites to run")
+	suitesList := fs.String("suites", "", "suites to run (same as --suite)")
+	thinking := fs.String("thinking", eval.ThinkingDefaultMode, "default, off, max or a level the server lists")
+	maxTokens := fs.Int("max-tokens", eval.DefaultMaxTokens, "cap of every request, reasoning and answer together")
+	budget := fs.Duration("budget", 0, "wall limit of the run (0 is none)")
 	limit := fs.Int("limit", 0, "first N items of each suite")
 	dataDir := fs.String("data-dir", "", "prepared data directory")
 	allowNoSwitch := fs.Bool("allow-no-switch", false, "run a template that cannot turn thinking off")
@@ -107,14 +131,25 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	if len(extra) > 0 {
 		return c.usagef("toktape eval: unexpected argument %q (two tapes are compared with --paired)", extra[0])
 	}
+	list := *suiteList
+	if flagSet(fs, "suites") {
+		if flagSet(fs, "suite") {
+			return c.usagef("toktape eval: --suite and --suites are the same flag; pass one")
+		}
+		list = *suitesList
+	}
+	*thinking = strings.TrimSpace(*thinking)
+	if !eval.ValidThinkingMode(*thinking) {
+		return c.usagef("toktape eval: --thinking %q: use default, off, max or a reasoning level the server lists", *thinking)
+	}
 	var suites []string
-	for _, s := range strings.Split(*suiteList, ",") {
+	for _, s := range strings.Split(list, ",") {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			continue
 		}
 		if !eval.KnownSuite(s) {
-			return c.usagef("toktape eval: --suite %q: use kmmlu, mmlupro or humaneval, separated by commas", s)
+			return c.usagef("toktape eval: --suite %q: use %s, separated by commas", s, strings.Join(eval.AllSuites, ", "))
 		}
 		suites = append(suites, s)
 	}
@@ -123,6 +158,10 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		return c.usagef("toktape eval: --suite names no suite")
 	case *limit < 0:
 		return c.usagef("toktape eval: --limit %d: use 0 for every item, or a number of items", *limit)
+	case *maxTokens < 1:
+		return c.usagef("toktape eval: --max-tokens %d: use a positive number of tokens", *maxTokens)
+	case *budget < 0:
+		return c.usagef("toktape eval: --budget %s: use a positive duration, or 0 for none", *budget)
 	case *requestTimeout <= 0 || *testTimeout <= 0:
 		return c.usagef("toktape eval: --request-timeout and --test-timeout take a positive duration")
 	}
@@ -143,6 +182,9 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		DataDir:       *dataDir,
 		Fetcher:       &eval.Fetcher{CacheDir: evalCacheDir()},
 		AllowNoSwitch: *allowNoSwitch,
+		Thinking:      *thinking,
+		MaxTokens:     *maxTokens,
+		Budget:        *budget,
 
 		RequestTimeout: *requestTimeout,
 		TestTimeout:    *testTimeout,
@@ -160,7 +202,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 			fmt.Fprintf(c.stderr, "  %s %s: ERROR %s\n", p.Suite, p.ItemID, clipLine(p.Error, 100))
 			return
 		}
-		fmt.Fprintf(c.stderr, "%s %d/%d correct=%d elapsed_s=%.0f eta_s=%.0f\n", p.Suite, p.Done, p.Total, p.Correct, p.Elapsed.Seconds(), p.ETA.Seconds())
+		fmt.Fprintf(c.stderr, "%s %d/%d correct=%d capped=%d no_answer=%d elapsed_s=%.0f eta_s=%.0f\n", p.Suite, p.Done, p.Total, p.Correct, p.CapHits, p.NoAnswer, p.Elapsed.Seconds(), p.ETA.Seconds())
 	}
 
 	tp, err := evalRun(ctx, opts)
@@ -189,7 +231,11 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 func evalFailure(c *cli, err error, urlGiven bool) int {
 	var notOff *eval.ThinkingNotOffError
 	var mismatch *eval.DataMismatchError
+	var level *eval.ThinkingLevelError
 	switch {
+	case errors.As(err, &level):
+		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
+			hint: "--thinking default sends no switch and needs no listing; --thinking off sends the off switches"})
 	case errors.Is(err, context.Canceled):
 		return c.failf(exitUsage, "toktape eval: interrupted before an item was answered")
 	case errors.Is(err, recorder.ErrUnreachable):
@@ -206,7 +252,7 @@ func evalFailure(c *cli, err error, urlGiven bool) int {
 			hint: "fix the template, or pass --allow-no-switch to run it anyway and read think_leak per item"})
 	case errors.Is(err, eval.ErrNoSandbox):
 		return c.fail(failure{code: exitUnavailable, msg: "toktape eval: " + err.Error(),
-			hint: "model-written code is never run without a sandbox; --suite kmmlu,mmlupro skips the code suite"})
+			hint: "model-written code is never run without a sandbox; --suites kmmlu,mmlupro skips the code suite"})
 	case errors.As(err, &mismatch):
 		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
 			hint: "remove " + tildePath(evalCacheDir()) + " and rerun, or read a prepared directory with --data-dir"})

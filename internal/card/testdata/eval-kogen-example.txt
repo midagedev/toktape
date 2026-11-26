@@ -1,0 +1,25 @@
+┌──────────────────────────────────────────────────────────────────────┐
+│ toktape test                                    20261124-100000-qwen │
+├──────────────────────────────────────────────────────────────────────┤
+│ MODEL    ernie-5.5-flash.gguf · Q4_K_M · ?                           │
+│ ENGINE   llama-server ? · ?                                          │
+│ RIG      ? · ? · ?                                                   │
+├──────────────────────────────────────────────────────────────────────┤
+│ ernie-5.5-flash.gguf [llama-server, Q4_K_M] / thinking default       │
+│ kogen         70.0 % [54.6, 81.9] n=40  med 1.5k tok · 38 s          │
+│ kogen/stay    90.0 % [59.6, 98.2] n=10  med 1.5k tok · 38 s          │
+│ kogen/follow  60.0 % [31.3, 83.2] n=10  med 1.5k tok · 38 s          │
+│ kogen/facts   70.0 % [39.7, 89.2] n=10  med 1.5k tok · 38 s          │
+│ kogen/clean   60.0 % [31.3, 83.2] n=10  med 1.5k tok · 38 s          │
+│ kogen:stay    90.0 % [76.9, 96.0] n=40  med 1.5k tok · 38 s          │
+│ kogen:clean   82.5 % [68.1, 91.3] n=40  med 1.5k tok · 38 s          │
+│ leak runs: 5 of 40 replies (7 runs) · stay 2/10 · other 3/30         │
+│ engine health: byte_faults 0 over 40 replies, 40 replies clean       │
+├──────────────────────────────────────────────────────────────────────┤
+│ Request       temperature 0 · seed 0 · thinking default              │
+│ Cap           16,384 tokens, reasoning and answer                    │
+│ Observed      reasoning on 38 of 40 items, 68 % of output tokens     │
+│ ! kogen: 1 ended on the 16,384-token cap and count as wrong          │
+├──────────────────────────────────────────────────────────────────────┤
+│                toktape · github.com/midagedev/toktape                │
+└──────────────────────────────────────────────────────────────────────┘

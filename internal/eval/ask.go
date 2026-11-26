@@ -13,14 +13,18 @@ import (
 )
 
 // What every request carries. One user message, temperature 0, seed 0, no
-// streaming, and thinking off in both spellings: `reasoning_effort: "none"` is
-// the OpenAI-shaped switch (bloomery-serve reads it per chat template) and
-// `chat_template_kwargs.enable_thinking: false` is llama-server's spelling of
-// the same switch. A server reads the one it knows and ignores the other.
-const (
-	MCMaxTokens   = 16
-	CodeMaxTokens = 1024
-)
+// streaming, and a thinking switch that depends on the run's ThinkingPlan:
+//
+//   - default sends no switch at all (the model as the server serves it);
+//   - off sends both spellings: `reasoning_effort: "none"` is the
+//     OpenAI-shaped switch (bloomery-serve reads it per chat template) and
+//     `chat_template_kwargs.enable_thinking: false` is llama-server's spelling
+//     of the same switch. A server reads the one it knows and ignores the
+//     other;
+//   - a level sends `reasoning_effort: "<level>"` and nothing else.
+//
+// The token cap covers reasoning and answer together (DefaultMaxTokens).
+const DefaultMaxTokens = 16384
 
 // retrySleeps are the waits between tries of one request that failed in
 // transport or with 429, 502, 503 or 504; any other status ends the item.
@@ -35,23 +39,53 @@ type templateKwargs struct {
 	EnableThinking bool `json:"enable_thinking"`
 }
 
-// chatBody is the request, its keys in modelbench's order.
-type chatBody struct {
-	Model              string         `json:"model,omitempty"`
-	Messages           []chatMessage  `json:"messages"`
-	Temperature        int            `json:"temperature"`
-	Seed               int            `json:"seed"`
-	MaxTokens          int            `json:"max_tokens"`
-	Stream             bool           `json:"stream"`
-	ReasoningEffort    string         `json:"reasoning_effort"`
-	ChatTemplateKwargs templateKwargs `json:"chat_template_kwargs"`
+// Kinds of a ThinkingPlan.
+const (
+	thinkDefault = iota // no switch sent
+	thinkOff            // both off spellings
+	thinkLevel          // reasoning_effort: Level
+)
+
+// ThinkingPlan is the thinking switch a run sends with every request. The
+// zero value is the default: no switch.
+type ThinkingPlan struct {
+	kind  int
+	Level string // the reasoning_effort a thinkLevel plan sends
 }
 
-// RequestBody is the JSON an item is sent as.
+// ThinkingOffPlan is the plan --thinking off sends.
+var ThinkingOffPlan = ThinkingPlan{kind: thinkOff}
+
+// chatBody is the request, its keys in modelbench's order.
+type chatBody struct {
+	Model              string          `json:"model,omitempty"`
+	Messages           []chatMessage   `json:"messages"`
+	Temperature        int             `json:"temperature"`
+	Seed               int             `json:"seed"`
+	MaxTokens          int             `json:"max_tokens"`
+	Stream             bool            `json:"stream"`
+	ReasoningEffort    string          `json:"reasoning_effort,omitempty"`
+	ChatTemplateKwargs *templateKwargs `json:"chat_template_kwargs,omitempty"`
+}
+
+// RequestBody is the JSON an item is sent as with thinking off, the shape
+// every run sent before --thinking existed.
 func RequestBody(model, prompt string, maxTokens int) json.RawMessage {
+	return RequestBodyFor(model, prompt, maxTokens, ThinkingOffPlan)
+}
+
+// RequestBodyFor is the JSON an item is sent as under a thinking plan.
+func RequestBodyFor(model, prompt string, maxTokens int, plan ThinkingPlan) json.RawMessage {
 	body := chatBody{
 		Model: model, Messages: []chatMessage{{Role: "user", Content: prompt}},
-		MaxTokens: maxTokens, ReasoningEffort: "none",
+		MaxTokens: maxTokens,
+	}
+	switch plan.kind {
+	case thinkOff:
+		body.ReasoningEffort = "none"
+		body.ChatTemplateKwargs = &templateKwargs{EnableThinking: false}
+	case thinkLevel:
+		body.ReasoningEffort = plan.Level
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -70,14 +104,41 @@ func (e *itemError) Error() string { return e.msg }
 
 // reply is what an answer is read as.
 type reply struct {
-	content          string
-	reasoning        string
+	content   string // as the server sent it
+	answer    string // content with any think block removed: the only text scored
+	reasoning string
+	// reasoned is true when the reply carried reasoning: a reasoning field, a
+	// think block in the content, or a reported reasoning token count above 0.
+	reasoned         bool
 	finishReason     string
 	promptTokens     int
 	completionTokens int
-	thinkLeak        bool
-	sent, answered   time.Time
-	attempts         int
+	// reasoningTokens is the server's count when it reported one
+	// (reasoningKnown); with none it is unknown, not 0.
+	reasoningTokens int
+	reasoningKnown  bool
+	thinkLeak       bool
+	sent, answered  time.Time
+	attempts        int
+}
+
+// noAnswer is true when the reply held reasoning and no answer text.
+func (r reply) noAnswer() bool { return r.reasoned && strings.TrimSpace(r.answer) == "" }
+
+// capHit is true when the server ended the reply on the token cap.
+func (r reply) capHit() bool { return r.finishReason == "length" }
+
+// StripThink removes a reasoning block from a reply's content: everything up
+// to the last </think>, or the whole text when a <think> opens and never
+// closes.
+func StripThink(s string) string {
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		return s[i+len("</think>"):]
+	}
+	if strings.HasPrefix(strings.TrimSpace(s), "<think>") {
+		return ""
+	}
+	return s
 }
 
 type chatResponse struct {
@@ -90,8 +151,11 @@ type chatResponse struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens            int `json:"prompt_tokens"`
+		CompletionTokens        int `json:"completion_tokens"`
+		CompletionTokensDetails *struct {
+			ReasoningTokens *int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
 	} `json:"usage"`
 }
 
@@ -123,11 +187,16 @@ func (a *asker) post(ctx context.Context, body []byte) (reply, error) {
 			raw, err = io.ReadAll(resp.Body)
 			resp.Body.Close()
 		}
+		wallHit := ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
 		cancel()
 		answered := time.Now()
 		switch {
 		case ctx.Err() != nil:
 			return reply{}, ctx.Err()
+		case wallHit:
+			// The per-item wall limit is the bound that matters for a model
+			// that reasons: a retry would only spend it again.
+			return reply{}, &itemError{fmt.Sprintf("no answer within the per-item wall limit of %s", a.timeout)}
 		case err != nil:
 			last = err.Error()
 		case status == http.StatusTooManyRequests || status == http.StatusBadGateway ||
@@ -193,7 +262,13 @@ func readReply(raw []byte) (reply, error) {
 			break
 		}
 	}
-	r.thinkLeak = r.reasoning != "" || strings.Contains(r.content, "<think") || strings.Contains(r.content, "</think>")
+	if d := resp.Usage.CompletionTokensDetails; d != nil && d.ReasoningTokens != nil {
+		r.reasoningTokens, r.reasoningKnown = *d.ReasoningTokens, true
+	}
+	r.answer = StripThink(r.content)
+	thinkBlock := r.answer != r.content
+	r.reasoned = r.reasoning != "" || thinkBlock || r.reasoningTokens > 0
+	r.thinkLeak = r.reasoned || strings.Contains(r.content, "<think") || strings.Contains(r.content, "</think>")
 	return r, nil
 }
 

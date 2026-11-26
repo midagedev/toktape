@@ -24,14 +24,44 @@ func (e *PairedMismatchError) Error() string {
 	return fmt.Sprintf("the %s suite was asked of different items: data sha256 %s in the first tape, %s in the second", e.Suite, e.A, e.B)
 }
 
+// PairedThinkingError is two tapes run under different thinking modes: their
+// accuracies are of different things (a model that reasoned against one that
+// did not), so they are never paired.
+type PairedThinkingError struct{ A, B string }
+
+func (e *PairedThinkingError) Error() string {
+	return fmt.Sprintf("the two tapes ran under different thinking modes: thinking %s in the first tape, thinking %s in the second; a paired comparison needs the same mode (rerun one with --thinking %s)", e.A, e.B, ThinkingModeOf(e.A))
+}
+
+// ThinkingModeOf is the mode part of a thinking label ("off (requested),
+// reasoning unknown" is mode "off").
+func ThinkingModeOf(label string) string {
+	if i := strings.Index(label, " ("); i >= 0 {
+		return label[:i]
+	}
+	return label
+}
+
+// ThinkingLabel is how a tape's thinking mode reads. A tape from before
+// --thinking (the field at "off", no observed-reasoning record and no token
+// cap recorded) reads as "off (requested), reasoning unknown".
+func ThinkingLabel(e *tape.EvalSummary) string {
+	if e == nil || e.Thinking == "" {
+		return "?"
+	}
+	if e.Thinking == tape.ThinkingOff && e.MaxTokens == 0 && e.ReasoningItems == 0 && e.ReasoningKnown == 0 {
+		return "off (requested), reasoning unknown"
+	}
+	return e.Thinking
+}
+
 // verdicts is a suite's decided items of a tape by id: the primary rule's
 // score (the plus tests for HumanEval), errored items left out.
 func verdicts(tp *tape.Tape, suite string) map[string]bool {
-	key := primaryVariant(suite)
 	out := map[string]bool{}
 	for _, r := range tp.Evals {
 		if r.Suite == suite && r.Error == "" {
-			out[r.ItemID] = r.Scores[key]
+			out[r.ItemID] = r.Scores[primaryKey(suite, r)]
 		}
 	}
 	return out
@@ -60,8 +90,11 @@ func Paired(a, b *tape.Tape) ([]PairedRow, error) {
 			return nil, fmt.Errorf("the %s tape is not an eval tape (mode %q)", []string{"first", "second"}[i], tp.Summary.Mode)
 		}
 	}
+	if ta, tb := ThinkingModeOf(ThinkingLabel(a.Summary.Eval)), ThinkingModeOf(ThinkingLabel(b.Summary.Eval)); ta != tb {
+		return nil, &PairedThinkingError{A: ThinkingLabel(a.Summary.Eval), B: ThinkingLabel(b.Summary.Eval)}
+	}
 	var rows []PairedRow
-	for _, suite := range Suites {
+	for _, suite := range AllSuites {
 		sa, sb := suiteSHA(a, suite), suiteSHA(b, suite)
 		if sa == "" || sb == "" {
 			continue

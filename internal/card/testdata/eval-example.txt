@@ -5,12 +5,14 @@
 │ ENGINE   llama-server ? · ?                                          │
 │ RIG      ? · ? · ?                                                   │
 ├──────────────────────────────────────────────────────────────────────┤
+│ qwen.gguf [llama-server, Q4_K_M] / thinking off (requested)          │
 │ kmmlu       72.9 % [68.6, 76.8] n=450                                │
 │ mmlupro     74.5 % [70.1, 78.5] n=420                                │
 │ humaneval   96.3 % [92.2, 98.3] n=164                                │
 │ humaneval+  92.1 % [86.9, 95.3] n=164                                │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Request       temperature 0 · seed 0 · thinking off                  │
+│ Observed      reasoning unknown (this tape recorded none)            │
 │ Code          ran in a container sandbox                             │
 │ ! kmmlu: 1 replies had no answer letter and count as wrong           │
 │ ! mmlupro: 1 replies had no answer letter and count as wrong         │

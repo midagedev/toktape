@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/midagedev/toktape/internal/gpu"
+	"github.com/midagedev/toktape/internal/kogen"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
@@ -25,7 +27,7 @@ const (
 	DefaultMaxConsecutiveErrors = 5
 )
 
-// Thinking values of EvalSummary.Thinking.
+// thinkingOff is the EvalSummary.Thinking value of a run that asked thinking off.
 const thinkingOff = "off"
 
 // Options configures one eval run.
@@ -45,9 +47,22 @@ type Options struct {
 	Fetcher *Fetcher
 	// AllowNoSwitch runs a server whose chat template cannot turn thinking
 	// off (/props thinking_off is "neither" or "low_effort"); every item then
-	// records think_leak.
+	// records think_leak. It applies to Thinking "off" only.
 	AllowNoSwitch bool
+	// Thinking is the mode asked for: "" or "default" sends no thinking
+	// switch, "off" sends the off switches, "max" the server's highest listed
+	// reasoning level, any other value a level the server lists.
+	Thinking string
+	// MaxTokens is the cap every request carries, reasoning and answer
+	// together; 0 is DefaultMaxTokens.
+	MaxTokens int
+	// Budget is the run's wall limit: no item starts after it, and the items
+	// left are named per suite. An item in flight finishes (RequestTimeout
+	// bounds it). 0 is no budget.
+	Budget time.Duration
 
+	// RequestTimeout is the per-item wall limit: one request's time, and a
+	// request that reaches it is not retried.
 	RequestTimeout       time.Duration
 	TestTimeout          time.Duration
 	MaxConsecutiveErrors int
@@ -78,6 +93,9 @@ type Progress struct {
 	Correct int
 	Elapsed time.Duration
 	ETA     time.Duration
+	// CapHits and NoAnswer count the suite's items so far that ended on the
+	// token cap and that held reasoning and no answer text.
+	CapHits, NoAnswer int
 	// Error is the item's error when it got no answer.
 	Error  string
 	ItemID string
@@ -126,6 +144,13 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	if opts.Limit < 0 {
 		return nil, fmt.Errorf("limit %d: use 0 for every item", opts.Limit)
 	}
+	if opts.MaxTokens < 0 || opts.Budget < 0 {
+		return nil, fmt.Errorf("max tokens %d and budget %s: use 0 for the default, or a positive value", opts.MaxTokens, opts.Budget)
+	}
+	maxTokens := opts.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = DefaultMaxTokens
+	}
 	suites := opts.Suites
 	if len(suites) == 0 {
 		suites = Suites
@@ -133,7 +158,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	seen := map[string]bool{}
 	for _, s := range suites {
 		if !KnownSuite(s) {
-			return nil, fmt.Errorf("unknown suite %q (suites: %s)", s, strings.Join(Suites, ", "))
+			return nil, fmt.Errorf("unknown suite %q (suites: %s)", s, strings.Join(AllSuites, ", "))
 		}
 		if seen[s] {
 			return nil, fmt.Errorf("suite %q is named twice", s)
@@ -158,7 +183,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", recorder.ErrUnreachable, err)
 	}
-	thinking, warnings, err := checkThinking(ctx, opts, base)
+	plan, thinking, warnings, err := resolveThinking(ctx, opts, base)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +226,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		http: opts.HTTP, url: strings.TrimRight(base, "/") + "/v1/chat/completions",
 		timeout: opts.RequestTimeout, sleep: opts.Sleep, say: say,
 	}
-	r := &runner{opts: opts, asker: a, model: model, sandbox: sb}
+	r := &runner{opts: opts, asker: a, model: model, sandbox: sb, plan: plan, maxTokens: maxTokens}
 	startedAt := opts.Clock.Now()
 	r.t0 = time.Now()
 	total := 0
@@ -210,7 +235,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	}
 	var stopped *Stopped
 	for _, d := range data {
-		if stopped = r.runSuite(ctx, d, total); stopped != nil {
+		if stopped = r.runSuite(ctx, d, total); stopped != nil || r.budgetCut {
 			break
 		}
 	}
@@ -226,12 +251,20 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		return nil, fmt.Errorf("%w: %s", recorder.ErrAllStreamsFailed, first)
 	}
 
-	sum := &tape.EvalSummary{Temperature: 0, Seed: 0, Thinking: thinking}
+	sum := &tape.EvalSummary{Temperature: 0, Seed: 0, Thinking: thinking, MaxTokens: maxTokens}
 	if sb != nil {
 		sum.Sandbox = sb.Kind()
 	}
 	for _, d := range data {
 		sum.Suites = append(sum.Suites, summarise(d, r.recs)...)
+	}
+	observe(sum, r.recs)
+	if r.budgetCut {
+		for _, d := range data {
+			if left := d.Len() - countSuite(r.recs, d.Suite); left > 0 {
+				warnings = append(warnings, fmt.Sprintf("budget %s reached: %s: %d of %d items not run, the score is over the %d asked", opts.Budget, d.Suite, left, d.Len(), d.Len()-left))
+			}
+		}
 	}
 	for _, s := range sum.Suites {
 		if s.Errors > 0 {
@@ -283,6 +316,9 @@ func (systemClock) Now() time.Time { return time.Now() }
 
 // loadDataset reads one suite from --data-dir or fetches it.
 func loadDataset(ctx context.Context, opts Options, suite string, say func(string)) (*Dataset, error) {
+	if suite == SuiteKogen {
+		return &Dataset{Suite: suite, KG: kogen.Items(), Revision: kogen.Revision, SHA256: kogen.SHA256, Origin: "built in"}, nil
+	}
 	if opts.DataDir != "" {
 		return LoadDir(opts.DataDir, suite)
 	}
@@ -354,6 +390,10 @@ type runner struct {
 	recs       []tape.EvalRecord
 	answered   int
 	firstError string
+	plan       ThinkingPlan
+	maxTokens  int
+	// budgetCut is true once the run's budget ended the asking.
+	budgetCut bool
 }
 
 // runSuite asks every item of a suite in file order. It returns non-nil when
@@ -361,16 +401,23 @@ type runner struct {
 func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 	n := d.Len()
 	suiteStart := time.Now()
-	done, correct, consecutive := 0, 0, 0
+	done, correct, consecutive, capHits, noAnswer := 0, 0, 0, 0, 0
 	for k := 0; k < n; k++ {
 		if ctx.Err() != nil {
 			return &Stopped{Reason: "interrupted", Done: len(r.recs), Total: total, Cause: ctx.Err()}
 		}
+		if r.opts.Budget > 0 && time.Since(r.t0) >= r.opts.Budget {
+			r.budgetCut = true
+			return nil
+		}
 		var rec tape.EvalRecord
 		var err error
-		if d.Suite == SuiteHumanEval {
+		switch d.Suite {
+		case SuiteHumanEval:
 			rec, err = r.askCode(ctx, d.HE[k])
-		} else {
+		case SuiteKogen:
+			rec, err = r.askKogen(ctx, d.KG[k])
+		default:
 			rec, err = r.askMC(ctx, d, d.MC[k])
 		}
 		if err != nil && !isItemError(err) {
@@ -390,8 +437,14 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 			consecutive = 0
 			done++
 			r.answered++
-			if rec.Scores[primaryVariant(d.Suite)] {
+			if rec.Scores[primaryKey(d.Suite, rec)] {
 				correct++
+			}
+			if rec.FinishReason == "length" {
+				capHits++
+			}
+			if rec.NoAnswer {
+				noAnswer++
 			}
 		}
 		r.recs = append(r.recs, rec)
@@ -401,7 +454,7 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 			if k+1 > 0 {
 				eta = time.Duration(float64(el) / float64(k+1) * float64(n-k-1))
 			}
-			r.opts.Progress(Progress{Suite: d.Suite, Done: done, Total: n, Correct: correct, Elapsed: el, ETA: eta, Error: rec.Error, ItemID: rec.ItemID})
+			r.opts.Progress(Progress{Suite: d.Suite, Done: done, Total: n, Correct: correct, Elapsed: el, ETA: eta, CapHits: capHits, NoAnswer: noAnswer, Error: rec.Error, ItemID: rec.ItemID})
 		}
 		if consecutive >= r.opts.MaxConsecutiveErrors {
 			return &Stopped{
@@ -422,13 +475,41 @@ func primaryVariant(suite string) string {
 	return ""
 }
 
+// primaryKey is the Scores key that decides an item of a suite: a kogen item
+// is judged by its own family's scorer.
+func primaryKey(suite string, rec tape.EvalRecord) string {
+	if suite == SuiteKogen {
+		return rec.Family
+	}
+	return primaryVariant(suite)
+}
+
 func (r *runner) record(it string, prompt json.RawMessage, rp reply) tape.EvalRecord {
 	return tape.EvalRecord{
 		ItemID: it, Request: prompt,
-		Content: rp.content, Reasoning: rp.reasoning, ThinkLeak: rp.thinkLeak,
+		Content: rp.content, Reasoning: rp.reasoning,
+		// Reasoning is expected unless thinking was asked off.
+		ThinkLeak:    rp.thinkLeak && r.plan == ThinkingOffPlan,
 		PromptTokens: rp.promptTokens, CompletionTokens: rp.completionTokens,
-		SentAt: rp.sent.Sub(r.t0), Elapsed: rp.answered.Sub(rp.sent),
+		FinishReason:    rp.finishReason,
+		ReasoningTokens: rp.reasoningTokens, ReasoningKnown: rp.reasoningKnown,
+		NoAnswer: rp.noAnswer(),
+		SentAt:   rp.sent.Sub(r.t0), Elapsed: rp.answered.Sub(rp.sent),
 	}
+}
+
+// stopNote says why a reply that cannot be scored is wrong: it ended on the
+// token cap, or held reasoning and no answer text. "" for any other reply.
+func stopNote(rp reply, max int) string {
+	switch {
+	case rp.capHit() && rp.noAnswer():
+		return fmt.Sprintf("ended on the %d-token cap inside its reasoning, no answer text; counted wrong", max)
+	case rp.capHit():
+		return fmt.Sprintf("ended on the %d-token cap; counted wrong", max)
+	case rp.noAnswer():
+		return "reasoning and no answer text; counted wrong"
+	}
+	return ""
 }
 
 func (r *runner) askMC(ctx context.Context, d *Dataset, it MCItem) (tape.EvalRecord, error) {
@@ -436,18 +517,25 @@ func (r *runner) askMC(ctx context.Context, d *Dataset, it MCItem) (tape.EvalRec
 	if d.Suite == SuiteMMLUPro {
 		prompt = MMLUProPrompt(it)
 	}
-	body := RequestBody(r.model, prompt, MCMaxTokens)
+	body := RequestBodyFor(r.model, prompt, r.maxTokens, r.plan)
 	rp, err := r.asker.post(ctx, body)
 	if err != nil {
 		return tape.EvalRecord{ItemID: it.ID, Request: body, SentAt: time.Since(r.t0)}, err
 	}
 	rec := r.record(it.ID, body, rp)
-	letter := ExtractLetter(rp.content, len(it.Options))
-	rec.Extracted, rec.ParseFail = letter, letter == ""
+	note := stopNote(rp, r.maxTokens)
+	letter := ""
+	if note == "" {
+		letter = ExtractAnswer(rp.answer, len(it.Options))
+	}
+	// A cap hit or an empty answer is its own count, not a parse failure.
+	rec.Extracted, rec.ParseFail = letter, letter == "" && note == ""
 	ok := letter == it.Answer
 	rec.Scores = map[string]bool{"": ok}
 	switch {
 	case ok:
+	case note != "":
+		rec.Detail = note + "; expected " + it.Answer
 	case letter == "":
 		rec.Detail = fmt.Sprintf("no letter in the reply; expected %s", it.Answer)
 	default:
@@ -457,13 +545,20 @@ func (r *runner) askMC(ctx context.Context, d *Dataset, it MCItem) (tape.EvalRec
 }
 
 func (r *runner) askCode(ctx context.Context, it HEItem) (tape.EvalRecord, error) {
-	body := RequestBody(r.model, CodePrompt(it), CodeMaxTokens)
+	body := RequestBodyFor(r.model, CodePrompt(it), r.maxTokens, r.plan)
 	rp, err := r.asker.post(ctx, body)
 	if err != nil {
 		return tape.EvalRecord{ItemID: it.ID, Request: body, SentAt: time.Since(r.t0)}, err
 	}
 	rec := r.record(it.ID, body, rp)
-	code, source := ExtractCode(rp.content, it.EntryPoint)
+	if note := stopNote(rp, r.maxTokens); note != "" {
+		// Code cut by the cap or never written is not run: it is wrong, and
+		// counted apart.
+		rec.Scores = map[string]bool{"base": false, "plus": false}
+		rec.Detail = note
+		return rec, nil
+	}
+	code, source := ExtractCode(rp.answer, it.EntryPoint)
 	rec.Extracted, rec.ParseFail = code, source == CodeWholeText
 	rec.Scores = map[string]bool{}
 	var notes []string
@@ -489,26 +584,30 @@ func (r *runner) askCode(ctx context.Context, it HEItem) (tape.EvalRecord, error
 }
 
 // summarise is the per-suite rows of the summary: one row for a suite with one
-// rule, base and plus for HumanEval.
+// rule, base and plus for HumanEval, the kogen rows for kogen. Every row also
+// carries the suite's cost and outcome counts in Metrics (see suiteCost).
 func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
+	if countSuite(recs, d.Suite) == 0 {
+		return nil // a run that stopped before this suite has no row for it
+	}
+	if d.Suite == SuiteKogen {
+		return summariseKogen(d, recs)
+	}
 	variants := []string{""}
 	if d.Suite == SuiteHumanEval {
 		variants = []string{"base", "plus"}
 	}
-	asked := false
+	var mine []tape.EvalRecord
 	for _, rec := range recs {
-		asked = asked || rec.Suite == d.Suite
+		if rec.Suite == d.Suite {
+			mine = append(mine, rec)
+		}
 	}
-	if !asked {
-		return nil // a run that stopped before this suite has no row for it
-	}
+	cost := suiteCost(mine, d.Len())
 	var out []tape.EvalSuiteSummary
 	for _, v := range variants {
 		s := tape.EvalSuiteSummary{Suite: d.Suite, Variant: v, DataRevision: d.Revision, DataSHA256: d.SHA256}
-		for _, rec := range recs {
-			if rec.Suite != d.Suite {
-				continue
-			}
+		for _, rec := range mine {
 			if rec.Error != "" {
 				s.Errors++
 				continue
@@ -525,9 +624,117 @@ func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
 			}
 		}
 		s.WilsonLo, s.WilsonHi = Wilson(s.Correct, s.N)
+		s.Metrics = copyMetrics(cost)
 		out = append(out, s)
 	}
 	return out
+}
+
+// Metric names a row carries beside the kogen scorers' own: counts and
+// medians over the suite's answered items.
+const (
+	MetricCapHits      = "cap_hits"             // items that ended on the token cap
+	MetricNoAnswer     = "no_answer"            // items with reasoning and no answer text
+	MetricMedianTokens = "median_output_tokens" // median completion tokens per item that reported usage
+	MetricMedianWall   = "median_wall_s"        // median seconds per item
+	MetricNotRun       = "not_run"              // items of the suite the run did not ask
+)
+
+func copyMetrics(m map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// suiteCost is the outcome counts and the cost per item of the answered
+// records of one suite: cap hits, no-answer items, median output tokens and
+// median wall. planned is the suite's size; the items short of the records
+// are not_run (0 when the run asked them all).
+func suiteCost(recs []tape.EvalRecord, planned int) map[string]float64 {
+	var tokens, walls []float64
+	m := map[string]float64{}
+	asked := 0
+	for _, r := range recs {
+		asked++
+		if r.Error != "" {
+			continue
+		}
+		if r.FinishReason == "length" {
+			m[MetricCapHits]++
+		}
+		if r.NoAnswer {
+			m[MetricNoAnswer]++
+		}
+		if r.CompletionTokens > 0 {
+			tokens = append(tokens, float64(r.CompletionTokens))
+		}
+		walls = append(walls, r.Elapsed.Seconds())
+	}
+	m[MetricCapHits] += 0
+	m[MetricNoAnswer] += 0
+	if len(tokens) > 0 {
+		m[MetricMedianTokens] = median(tokens)
+	}
+	if len(walls) > 0 {
+		m[MetricMedianWall] = median(walls)
+	}
+	if planned > asked {
+		m[MetricNotRun] = float64(planned - asked)
+	}
+	return m
+}
+
+func median(v []float64) float64 {
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	if n := len(s); n%2 == 1 {
+		return s[n/2]
+	} else {
+		return (s[n/2-1] + s[n/2]) / 2
+	}
+}
+
+func countSuite(recs []tape.EvalRecord, suite string) int {
+	n := 0
+	for _, r := range recs {
+		if r.Suite == suite {
+			n++
+		}
+	}
+	return n
+}
+
+// reasoned is true when a record's reply carried reasoning: a reasoning field,
+// a reported reasoning token count above 0, a think block in the content, or
+// no answer text after reasoning.
+func reasoned(r tape.EvalRecord) bool {
+	return r.Reasoning != "" || r.ReasoningTokens > 0 || r.NoAnswer || StripThink(r.Content) != r.Content
+}
+
+// observe fills the run-wide observed side of the summary from the records:
+// what came back, whatever the run asked for.
+func observe(sum *tape.EvalSummary, recs []tape.EvalRecord) {
+	for _, r := range recs {
+		if r.Error != "" {
+			continue
+		}
+		if reasoned(r) {
+			sum.ReasoningItems++
+		}
+		if r.ReasoningKnown {
+			sum.ReasoningKnown++
+			sum.ReasoningTokens += r.ReasoningTokens
+			sum.OutputTokens += r.CompletionTokens
+		}
+		if r.FinishReason == "length" {
+			sum.CapHits++
+		}
+		if r.NoAnswer {
+			sum.NoAnswer++
+		}
+	}
 }
 
 // TapePath is where a run's tape goes in dir.

@@ -163,6 +163,9 @@ func passesWhen(words ...string) func(string) (RunResult, error) {
 func baseOpts(t *testing.T, s *stub, dir string) Options {
 	return Options{
 		BaseURL: s.srv.URL, DataDir: dir, Suites: []string{SuiteKMMLU},
+		// Thinking off with the old 16-token cap: the shape every run had
+		// before 2026-11-26 (the default mode has its own tests).
+		Thinking: ThinkingOffMode, MaxTokens: 16,
 		Version: "test", GPU: gpu.Null{}, FSRoot: t.TempDir(),
 		Sleep: func(time.Duration) {},
 		OpenSandbox: func(context.Context, SandboxConfig) (Sandbox, error) {
@@ -226,7 +229,7 @@ func TestRunAsksEveryItemAndScoresIt(t *testing.T) {
 	if r0.ItemID != "kmmlu/a/1" || r0.Suite != SuiteKMMLU || r0.Extracted != "B" || !r0.Scores[""] || r0.PromptTokens != 40 || r0.CompletionTokens != 1 || r0.Content != "B" {
 		t.Errorf("record 0 %+v", r0)
 	}
-	if want := RequestBody("stub-model.gguf", KMMLUPrompt(MCItem{Question: "q1", Options: []string{"w", "x", "y", "z"}}), MCMaxTokens); string(r0.Request) != string(want) {
+	if want := RequestBody("stub-model.gguf", KMMLUPrompt(MCItem{Question: "q1", Options: []string{"w", "x", "y", "z"}}), 16); string(r0.Request) != string(want) {
 		t.Errorf("record 0 request\n got %s\nwant %s", r0.Request, want)
 	}
 	if r := tp.Evals[1]; r.Extracted != "C" || !r.Scores[""] || r.ParseFail {
@@ -511,6 +514,7 @@ func TestRunScoresCodeByBaseAndPlusTests(t *testing.T) {
 	}
 	opts := baseOpts(t, s, tinyDir(t))
 	opts.Suites = []string{SuiteHumanEval}
+	opts.MaxTokens = 1024
 	opts.OpenSandbox = func(context.Context, SandboxConfig) (Sandbox, error) { return sb, nil }
 	tp, err := Run(context.Background(), opts)
 	if err != nil {

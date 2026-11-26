@@ -92,12 +92,12 @@ func TestEvalRecordsAnEvalTapeAndPrintsTheCard(t *testing.T) {
 	if row := tp.Summary.Eval.Suites[0]; row.N != 3 || row.Correct != 3 {
 		t.Errorf("row %+v", row)
 	}
-	for _, want := range []string{"kmmlu", "100.0 % [43.9, 100.0] n=3", "thinking off", filepath.Base(path)} {
+	for _, want := range []string{"kmmlu", "100.0 % [43.9, 100.0] n=3", "thinking default", "Observed      reasoning on 0 of 3 items", "Cap           16,384 tokens", filepath.Base(path)} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
-	if !strings.Contains(stderr, "kmmlu 3/3 correct=3 elapsed_s=") || !strings.Contains(stderr, "eta_s=") {
+	if !strings.Contains(stderr, "kmmlu 3/3 correct=3 capped=0 no_answer=0 elapsed_s=") || !strings.Contains(stderr, "eta_s=") {
 		t.Errorf("the progress line:\n%s", stderr)
 	}
 	// the ledger is not touched: an eval run is no token run
@@ -154,11 +154,11 @@ func TestEvalExitCodes(t *testing.T) {
 
 	srv, n := evalServer(t, `{"thinking_off":"neither"}`, rightAnswers)
 	out := t.TempDir()
-	code, _, stderr := exec(t, "eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", data, "--out", out)
+	code, _, stderr := exec(t, "eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", data, "--out", out, "--thinking", "off")
 	if code != exitUsage || !strings.Contains(stderr, `thinking_off is "neither"`) || !strings.Contains(stderr, "--allow-no-switch") || n.Load() != 0 {
 		t.Errorf("a template that cannot turn thinking off: exit %d, %d items asked\n%s", code, n.Load(), stderr)
 	}
-	if code, _, stderr = exec(t, "eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", data, "--out", out, "--allow-no-switch"); code != exitOK {
+	if code, _, stderr = exec(t, "eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", data, "--out", out, "--thinking", "off", "--allow-no-switch"); code != exitOK {
 		t.Errorf("--allow-no-switch: exit %d\n%s", code, stderr)
 	}
 	if tp, _ := firstTape(t, out); tp.Summary.Eval.Thinking != "neither" {
@@ -175,7 +175,7 @@ func TestEvalExitCodes(t *testing.T) {
 	he := filepath.Join(data, "humaneval.jsonl")
 	os.WriteFile(he, []byte(`{"id":"HumanEval/0","prompt":"def f(x):\n    pass\n","entry_point":"f","canonical":"pass","test_plus":"def check(c): pass","test_base":"def check(c): pass"}`+"\n"), 0o644)
 	code, _, stderr = exec(t, "eval", "--url", srv.URL, "--suite", "kmmlu,humaneval", "--data-dir", data, "--out", t.TempDir())
-	if code != exitUnavailable || !strings.Contains(stderr, "no sandbox for model-written code") || !strings.Contains(stderr, "--suite kmmlu,mmlupro") || n.Load() != 0 {
+	if code != exitUnavailable || !strings.Contains(stderr, "no sandbox for model-written code") || !strings.Contains(stderr, "--suites kmmlu,mmlupro") || n.Load() != 0 {
 		t.Errorf("no sandbox: exit %d, %d items asked\n%s", code, n.Load(), stderr)
 	}
 }
