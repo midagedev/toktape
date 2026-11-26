@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -24,7 +25,7 @@ var itemsFile []byte
 // rulesRevision names the scorers' rules. It changes with any rule change
 // that moves a verdict on the golden set, as the file's version changes
 // with any item change; Revision carries both.
-const rulesRevision = "rules.3"
+const rulesRevision = "rules.4"
 
 var loaded = mustLoad(itemsFile)
 
@@ -114,6 +115,11 @@ func checkItem(it Item) error {
 	}
 	if strings.TrimSpace(it.Prompt) == "" {
 		return errors.New("no prompt")
+	}
+	for i, c := range it.Cites {
+		if c != CiteChinese && c != CiteJapanese || slices.Contains(it.Cites[:i], c) {
+			return fmt.Errorf("cites %q: want %q or %q, each once", it.Cites, CiteChinese, CiteJapanese)
+		}
 	}
 	switch it.Family {
 	case Follow:

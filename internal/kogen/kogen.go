@@ -47,6 +47,14 @@ type Item struct {
 	// units. Each entry is removed from the reply (Latin case-folded)
 	// before the census.
 	Allow []string `json:"allow,omitempty"`
+	// Cites lists the languages whose words or customs the prompt asks
+	// about (CiteChinese, CiteJapanese), so that citing their terms is the
+	// task: on such an item a short Chinese run that is quoted or followed by
+	// its Hangul reading is a citation. Elsewhere a simplified word standing
+	// in for a Korean one, reading or not, is a leak. CiteJapanese moves no
+	// verdict today (kana and shinjitai set apart are annotation on every
+	// item); it marks the item as one that cites.
+	Cites []string `json:"cites,omitempty"`
 	// Follow holds the instructions a rule checks (family follow).
 	Follow []Constraint `json:"follow,omitempty"`
 	// Source is the passage a summary is judged against (family facts). It
@@ -63,6 +71,12 @@ type Item struct {
 	// over it fails, so copying the source does not pass.
 	Limit *Constraint `json:"limit,omitempty"`
 }
+
+// Cited languages, the values of Item.Cites.
+const (
+	CiteChinese  = "zh"
+	CiteJapanese = "ja"
+)
 
 // Constraint kinds.
 const (

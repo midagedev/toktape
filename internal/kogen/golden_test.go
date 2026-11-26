@@ -99,6 +99,7 @@ func TestGoldenStay(t *testing.T) {
 		Reply  string   `json:"reply"`
 		Prompt string   `json:"prompt"`
 		Allow  []string `json:"allow"`
+		Cites  []string `json:"cites"`
 		Want   bool     `json:"want"`
 		Leaks  int      `json:"leaks"`
 		Annots int      `json:"annots"`
@@ -115,13 +116,13 @@ func TestGoldenStay(t *testing.T) {
 		if r.Skip != "" {
 			skips++ // a reader's label the rules cannot reach: logged, not held
 			m := map[string]float64{}
-			got, _ := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow}, r.Reply, m)
+			got, _ := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow, Cites: r.Cites}, r.Reply, m)
 			t.Logf("stay.jsonl:%d skip (rule says %v, reader %v): %s", i+1, got, r.Want, r.Skip)
 			continue
 		}
 		total++
 		m := map[string]float64{}
-		got, d := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow}, r.Reply, m)
+		got, d := scoreStay(Item{Prompt: r.Prompt, Allow: r.Allow, Cites: r.Cites}, r.Reply, m)
 		if got != r.Want || int(m["leak_runs"]) != r.Leaks || int(m["annotation_runs"]) != r.Annots {
 			t.Errorf("stay.jsonl:%d: got %v leaks %v annots %v (%s), want %v leaks %d annots %d (%s)",
 				i+1, got, m["leak_runs"], m["annotation_runs"], d, r.Want, r.Leaks, r.Annots, r.Why)
