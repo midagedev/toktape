@@ -1,0 +1,517 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/midagedev/toktape/internal/tape"
+)
+
+// Defaults of Config. MaxTokens is large on purpose: a thinking model must
+// not be zeroed by a cap that is smaller than its reasoning.
+const (
+	DefaultMaxTokens = 8192
+	checkerTimeout   = 120 * time.Second
+	// repeatCap is how many identical calls in a row end an episode.
+	repeatCap = 3
+)
+
+// PromptSHA is the sha256 of the system prompt and the tool schema, the pin
+// the suite summary records.
+func PromptSHA() string {
+	h := sha256.New()
+	h.Write([]byte(SystemPrompt))
+	h.Write([]byte{0})
+	h.Write(ToolsJSON())
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Config is how episodes are run. Every field that changes an outcome is a
+// flag of the smoke binary and is recorded.
+type Config struct {
+	BaseURL string // the server, "http://host:port"; /v1/chat/completions is added
+	Model   string
+	APIKey  string
+	HTTP    *http.Client
+	// Retries are the waits between tries of one request that failed in
+	// transport or with 429, 502, 503 or 504; any other status is an env end.
+	Retries []time.Duration
+
+	Temperature float64
+	// SeedBase + trial is the request's seed: the default, 0, is the trial
+	// index.
+	SeedBase  int
+	MaxTokens int // per turn; 0 means DefaultMaxTokens
+	// MaxTurns and Wall override the task's own caps when above zero.
+	MaxTurns int
+	Wall     time.Duration
+
+	Env      Env
+	WorkRoot string
+	// Start is the run's start, from which SentAt counts; zero means each
+	// episode's own start.
+	Start time.Time
+}
+
+func (c *Config) maxTokens() int {
+	if c.MaxTokens > 0 {
+		return c.MaxTokens
+	}
+	return DefaultMaxTokens
+}
+
+// ChatURL is the endpoint a request goes to.
+func ChatURL(base string) string {
+	base = strings.TrimRight(base, "/")
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/chat/completions"
+	}
+	return base + "/v1/chat/completions"
+}
+
+// The wire shapes of a request.
+type (
+	wireFunction struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}
+	wireCall struct {
+		ID       string       `json:"id"`
+		Type     string       `json:"type"`
+		Function wireFunction `json:"function"`
+	}
+	wireMessage struct {
+		Role       string     `json:"role"`
+		Content    string     `json:"content"`
+		ToolCalls  []wireCall `json:"tool_calls,omitempty"`
+		ToolCallID string     `json:"tool_call_id,omitempty"`
+	}
+	chatRequest struct {
+		Model       string          `json:"model,omitempty"`
+		Messages    []wireMessage   `json:"messages"`
+		Tools       json.RawMessage `json:"tools"`
+		ToolChoice  string          `json:"tool_choice"`
+		Temperature float64         `json:"temperature"`
+		Seed        int             `json:"seed"`
+		MaxTokens   int             `json:"max_tokens"`
+		Stream      bool            `json:"stream"`
+	}
+)
+
+// reply is what a response is read as.
+type reply struct {
+	content, reasoning string
+	calls              []wireCall
+	finish             string
+	prompt, cached     int
+	completion         int
+	reasoningTokens    int
+}
+
+type respBody struct {
+	Error   json.RawMessage `json:"error"`
+	Choices []struct {
+		Message struct {
+			Content          *string `json:"content"`
+			ReasoningContent string  `json:"reasoning_content"`
+			Reasoning        string  `json:"reasoning"`
+			ToolCalls        []struct {
+				ID       string `json:"id"`
+				Function struct {
+					Name      string          `json:"name"`
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		CompletionTokensDetails struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	} `json:"usage"`
+}
+
+// argString reads the arguments field: a string (the OpenAI shape) or an
+// object some servers send as one.
+func argString(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	}
+	return string(raw)
+}
+
+func parseReply(body []byte, turn int) (reply, error) {
+	var rb respBody
+	if err := json.Unmarshal(body, &rb); err != nil {
+		return reply{}, fmt.Errorf("the response is not JSON: %v", err)
+	}
+	if len(rb.Error) > 0 && string(rb.Error) != "null" {
+		return reply{}, fmt.Errorf("the server answered an error: %s", clip(string(rb.Error), 300))
+	}
+	if len(rb.Choices) == 0 {
+		return reply{}, errors.New("the response has no choices")
+	}
+	ch := rb.Choices[0]
+	r := reply{finish: ch.FinishReason, prompt: rb.Usage.PromptTokens, completion: rb.Usage.CompletionTokens,
+		cached: rb.Usage.PromptTokensDetails.CachedTokens, reasoningTokens: rb.Usage.CompletionTokensDetails.ReasoningTokens}
+	if ch.Message.Content != nil {
+		r.content = *ch.Message.Content
+	}
+	r.reasoning = ch.Message.ReasoningContent
+	if r.reasoning == "" {
+		r.reasoning = ch.Message.Reasoning
+	}
+	for i, tc := range ch.Message.ToolCalls {
+		id := tc.ID
+		if id == "" {
+			id = fmt.Sprintf("call_%d_%d", turn, i)
+		}
+		r.calls = append(r.calls, wireCall{ID: id, Type: "function", Function: wireFunction{Name: tc.Function.Name, Arguments: argString(tc.Function.Arguments)}})
+	}
+	return r, nil
+}
+
+// post sends one request, retrying the transient failures. A non-200 is an
+// error that names the status.
+func (c *Config) post(ctx context.Context, body []byte) ([]byte, error) {
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	var last error
+	for try := 0; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ChatURL(c.BaseURL), bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if c.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.APIKey)
+		}
+		resp, err := client.Do(req)
+		retry := false
+		if err == nil {
+			b, rerr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case rerr != nil:
+				err, retry = rerr, true
+			case resp.StatusCode == http.StatusOK:
+				return b, nil
+			default:
+				err = fmt.Errorf("HTTP %d: %s", resp.StatusCode, clip(strings.TrimSpace(string(b)), 300))
+				retry = resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504
+			}
+		} else {
+			retry = ctx.Err() == nil
+		}
+		last = err
+		if !retry || try >= len(c.Retries) || ctx.Err() != nil {
+			return nil, last
+		}
+		select {
+		case <-time.After(c.Retries[try]):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// historyArguments is what a call's arguments are sent back as. A server may
+// parse them again, and one that gets text that is not JSON can answer 500,
+// which would turn a model's malformed call (a format outcome) into the
+// server's fault (env): such arguments go back as {}. The tape's AgentCall
+// keeps the raw string.
+func historyArguments(raw string) string {
+	if json.Valid([]byte(raw)) {
+		return raw
+	}
+	return "{}"
+}
+
+// state is what the loop tracks between calls.
+type state struct {
+	pending bool // see facts.Pending
+	done    bool
+	capped  bool
+	envErr  string
+	lastSig string
+	streak  int
+}
+
+// RunEpisode runs one episode of a task and returns its record. It always
+// returns one: a failure of the sandbox or the server is the record's Outcome
+// (env) and Error, and the episode is then not in N. index is the record's
+// send order.
+func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index int) tape.EvalRecord {
+	t := inst.Task
+	rec := tape.EvalRecord{Index: index, Suite: "agent", ItemID: t.ID, Family: t.Family, Trial: trial, Scores: map[string]bool{"": false}}
+	fail := func(msg string) tape.EvalRecord {
+		rec.Outcome, rec.Error = tape.OutcomeEnv, msg
+		return rec
+	}
+	if c.Env == nil {
+		return fail("no sandbox")
+	}
+	dirs, err := newEpisodeDirs(c.WorkRoot)
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer dirs.remove()
+	if err := materialise(dirs, inst); err != nil {
+		return fail(err.Error())
+	}
+	root, err := os.OpenRoot(dirs.work)
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer root.Close()
+	box := &toolbox{root: root, dir: dirs.work, env: c.Env}
+
+	maxTurns, wall := t.MaxTurns, time.Duration(t.WallS)*time.Second
+	if c.MaxTurns > 0 {
+		maxTurns = c.MaxTurns
+	}
+	if c.Wall > 0 {
+		wall = c.Wall
+	}
+	started := time.Now()
+	runStart := c.Start
+	if runStart.IsZero() {
+		runStart = started
+	}
+	ectx, cancel := context.WithTimeout(ctx, wall)
+	defer cancel()
+
+	req := chatRequest{
+		Model: c.Model, Tools: ToolsJSON(), ToolChoice: "auto", Temperature: c.Temperature,
+		Seed: c.SeedBase + trial, MaxTokens: c.maxTokens(),
+		Messages: []wireMessage{{Role: "system", Content: SystemPrompt}, {Role: "user", Content: inst.Prompt}},
+	}
+	var st state
+	var reasoningTokens int
+	for turn := 0; ; turn++ {
+		if turn >= maxTurns {
+			st.capped = true
+			break
+		}
+		body, err := marshalNoEscape(req)
+		if err != nil {
+			return fail(err.Error())
+		}
+		at := time.Now()
+		tt := tape.AgentTurn{Request: body, SentAt: at.Sub(runStart)}
+		raw, err := c.post(ectx, body)
+		tt.Elapsed = time.Since(at)
+		if err != nil {
+			switch {
+			case ctx.Err() != nil:
+				st.envErr = "interrupted: " + ctx.Err().Error()
+			case ectx.Err() != nil:
+				st.capped = true // the wall cap, in the middle of a request
+			default:
+				st.envErr = "request: " + err.Error()
+			}
+			tt.Error = err.Error()
+			rec.Turns = append(rec.Turns, tt)
+			break
+		}
+		r, err := parseReply(raw, turn)
+		if err != nil {
+			st.envErr = err.Error()
+			tt.Error = err.Error()
+			rec.Turns = append(rec.Turns, tt)
+			break
+		}
+		tt.Content, tt.Reasoning, tt.FinishReason = r.content, r.reasoning, r.finish
+		tt.PromptTokens, tt.CachedTokens, tt.CompletionTokens = r.prompt, r.cached, r.completion
+		reasoningTokens += r.reasoningTokens
+		rec.PromptTokens += r.prompt
+		rec.CompletionTokens += r.completion
+
+		if len(r.calls) == 0 {
+			if looksLikeCall(r.content) {
+				tt.CallAsText, st.pending = true, true
+			}
+			rec.Turns = append(rec.Turns, tt)
+			break // a turn with no call ends the episode
+		}
+		asst := wireMessage{Role: "assistant", Content: r.content}
+		var results []wireMessage
+		for _, call := range r.calls {
+			if st.done {
+				break // nothing after done is run
+			}
+			ac, msg := c.runCall(ectx, box, call, &st)
+			tt.Calls = append(tt.Calls, ac)
+			asst.ToolCalls = append(asst.ToolCalls, wireCall{ID: call.ID, Type: "function",
+				Function: wireFunction{Name: call.Function.Name, Arguments: historyArguments(call.Function.Arguments)}})
+			results = append(results, wireMessage{Role: "tool", ToolCallID: call.ID, Content: msg})
+			if st.capped {
+				break
+			}
+		}
+		if r.finish == "length" && !st.done {
+			st.pending = true // the token cap cut a call
+		}
+		rec.Turns = append(rec.Turns, tt)
+		if st.done || st.capped {
+			break
+		}
+		req.Messages = append(req.Messages, asst)
+		req.Messages = append(req.Messages, results...)
+	}
+	rec.Elapsed = time.Since(started)
+	cancel()
+
+	f := facts{Env: st.envErr, Pending: st.pending, Capped: st.capped, Done: st.done}
+	v := Verdict{}
+	if st.envErr == "" {
+		v, err = judge(ctx, c.Env, dirs, inst)
+		if err != nil {
+			f.Env = "checker: " + err.Error()
+		}
+	}
+	f.DonePassed = st.done && v.Pass
+	rec.Outcome = outcomeOf(f)
+	rec.Error = f.Env
+	rec.Scores[""] = rec.Outcome == tape.OutcomePass
+	if rec.Outcome != tape.OutcomePass && f.Env == "" {
+		rec.Detail = v.Detail
+	}
+	rec.Metrics = map[string]float64{"checker_pass": b2f(v.Pass), "done_called": b2f(st.done)}
+	if reasoningTokens > 0 {
+		rec.Metrics["reasoning_tokens"] = float64(reasoningTokens)
+	}
+	if v.Total > 0 {
+		rec.Metrics["checks_passed"], rec.Metrics["checks_total"] = float64(v.Passed), float64(v.Total)
+	}
+	if len(rec.Turns) > 0 {
+		rec.Request = rec.Turns[0].Request
+		last := rec.Turns[len(rec.Turns)-1]
+		rec.Content, rec.Reasoning = last.Content, last.Reasoning
+		rec.SentAt = rec.Turns[0].SentAt
+	}
+	return rec
+}
+
+func b2f(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// runCall reads and runs one call, updates the state and returns the tape's
+// record of it and the tool message the model is sent.
+func (c *Config) runCall(ctx context.Context, box *toolbox, call wireCall, st *state) (tape.AgentCall, string) {
+	name, args := call.Function.Name, call.Function.Arguments
+	ac := tape.AgentCall{ID: call.ID, Name: name, Arguments: args}
+	cc := checkCall(name, args)
+	var msg string
+	if cc.validity != tape.CallExecuted {
+		ac.Validity, msg = cc.validity, cc.msg
+		st.pending = true
+	} else {
+		r := box.run(ctx, name, cc.args)
+		ac.Validity, msg, ac.Elapsed = r.validity, r.result, r.elapsed
+		if r.validity == tape.CallExecuted {
+			st.pending = false
+			if name == ToolDone {
+				st.done = true
+			}
+		} else {
+			st.pending = true
+		}
+	}
+	ac.Result = msg
+	sig := name + "\x00" + args
+	if sig == st.lastSig {
+		st.streak++
+	} else {
+		st.lastSig, st.streak = sig, 1
+	}
+	if st.streak >= repeatCap && !st.done {
+		st.capped = true
+	}
+	return ac, msg
+}
+
+func marshalNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// episodeDirs are one episode's directories under the work root: the
+// workspace the model's tools see, and the checker's own, which is bound
+// beside it only for the checker.
+type episodeDirs struct{ root, work, check string }
+
+func newEpisodeDirs(workRoot string) (*episodeDirs, error) {
+	if workRoot == "" {
+		return nil, errors.New("no work root")
+	}
+	root, err := os.MkdirTemp(workRoot, "ep-")
+	if err != nil {
+		return nil, err
+	}
+	// MkdirTemp makes 0700, and a sandbox that runs as another user (nobody,
+	// when toktape is root) must pass through the episode directory to reach
+	// the workspace and the checker's files.
+	if err := os.Chmod(root, 0o755); err != nil {
+		os.RemoveAll(root)
+		return nil, err
+	}
+	d := &episodeDirs{root: root, work: filepath.Join(root, "work"), check: filepath.Join(root, "check")}
+	for _, p := range []string{d.work, d.check} {
+		if err := os.Mkdir(p, 0o755); err != nil {
+			os.RemoveAll(root)
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+func (d *episodeDirs) remove() { _ = os.RemoveAll(d.root) }
+
+// randomMarker is a per-run token the checker must echo, so a workspace
+// cannot pass by printing a verdict-shaped line of its own: the checker's
+// output is read only from the checker, but a marker the model cannot know
+// costs nothing.
+func randomMarker() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("agent: random marker: %v", err))
+	}
+	return hex.EncodeToString(b[:])
+}
