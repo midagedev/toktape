@@ -59,8 +59,8 @@ type Item struct {
 	Facts []Fact `json:"facts,omitempty"`
 	// Limit is the summary's length limit the prompt states (family facts,
 	// kind chars or sentences, Max set): a faithful summary inside it must
-	// choose, and the Must facts are the ones it cannot drop. A reply over
-	// it fails, so copying the source does not pass.
+	// choose, and the prompt names the Must facts it cannot drop. A reply
+	// over it fails, so copying the source does not pass.
 	Limit *Constraint `json:"limit,omitempty"`
 }
 
@@ -111,7 +111,8 @@ type Fact struct {
 	// Forms are the accepted spellings of a name, or spellings of a number
 	// the generated forms do not cover (a native numeral: 두 배).
 	Forms []string `json:"forms,omitempty"`
-	// Must facts decide the verdict; the others only count in facts_kept.
+	// Must facts are the ones the prompt asks for by name; they decide the
+	// verdict, the others only count in facts_kept.
 	Must bool `json:"must,omitempty"`
 	// Unit is Value's unit, a key of unitDefs ("km", "kg", "ha", "min"):
 	// a reply may state the value in another unit of its dimension

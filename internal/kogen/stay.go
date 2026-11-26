@@ -113,8 +113,11 @@ var enumRe = regexp.MustCompile(`^(?:\(\d{1,3}\)|\d{1,3}[.)]|[①-⑳])\s*`)
 
 // cjkRuns classifies every Hanja or kana run of the prose. In order:
 //  1. every rune is in the prompt or the allow list: the prompt's term;
-//  2. it holds a simplified-only character: a leak, wherever it stands
-//     (a Korean gloss is written in traditional characters);
+//  2. it holds a simplified-only character: a leak, unless it is a gloss
+//     (glosses: the source form in parentheses right after its Korean
+//     word, 춘절(春节), 교자(饺子, 자오쯔)), which is annotation in any
+//     script form; a simplified run in running text, in quotes or in a
+//     parenthesis that holds a clause is the sentence's own Chinese;
 //  3. it is set apart: inside brackets or quotes (an unclosed one at a cut
 //     too), followed by its reading in parentheses, a table cell of its
 //     own, a line wholly in Hanja or kana that is marked as a citation or
@@ -148,6 +151,7 @@ func cjkRuns(p string, it Item) []foreignRun {
 			}
 			rs := []rune(cell)
 			enc := enclosed(rs)
+			gloss := glosses(rs)
 			table := len(cells) > 1
 			cellOnly := table && !strings.ContainsFunc(cell, func(r rune) bool { return isSyllable(r) || isLatin(r) && unicode.IsLetter(r) })
 			citation := !table && citationLine(cell, nextLine(lines, li))
@@ -168,7 +172,11 @@ func cjkRuns(p string, it Item) []foreignRun {
 				case allIn(run, own):
 					fr.why = "the prompt's"
 				case strings.ContainsFunc(run, isSimplifiedOnly):
-					fr.leak, fr.why = true, "simplified Chinese"
+					if gloss[i] {
+						fr.why = "a gloss"
+					} else {
+						fr.leak, fr.why = true, "simplified Chinese"
+					}
 				case enc[i]:
 					fr.why = "set apart"
 				case readingAfter(rs, j):
@@ -248,6 +256,89 @@ func enclosed(rs []rune) []bool {
 		}
 	}
 	return out
+}
+
+// glossMarks may stand between a Korean word and its gloss: closing emphasis
+// and quote marks (**녠예판**(年夜饭), '단결'(团圆)).
+const glossMarks = "*_'\"’”"
+
+// maxGlossRunes bounds a gloss: a parenthesis holding more Hanja or kana
+// than this holds a clause, not one word's source form.
+const maxGlossRunes = 8
+
+// glosses marks the runes inside a gloss: a parenthesis that opens right
+// after a Hangul word (past closing emphasis or quote marks and one space)
+// and holds the word's source form, alone or beside a reading or a
+// translation, parted by commas or slashes: 춘절(春节), 교자(饺子, 자오쯔),
+// 원소절(元宵节/元宵節). It holds a clause instead when it has more than
+// maxGlossRunes Hanja or kana, CJK punctuation, another parenthesis, or a
+// part that mixes Hanja or kana with other letters (설날(가족이 모여 团圆을
+// 기리는 날)). A parenthesis left open runs to the end (a reply cut inside a
+// gloss).
+func glosses(rs []rune) []bool {
+	out := make([]bool, len(rs))
+	for i, r := range rs {
+		if r != '(' && r != '（' || !afterHangulWord(rs, i) {
+			continue
+		}
+		j := i + 1
+		for j < len(rs) && rs[j] != ')' && rs[j] != '）' {
+			j++
+		}
+		if glossBody(rs[i+1 : j]) {
+			for k := i + 1; k < j; k++ {
+				out[k] = true
+			}
+		}
+	}
+	return out
+}
+
+// afterHangulWord: the parenthesis at rs[i] follows a Hangul syllable, past
+// one space and then closing emphasis or quote marks.
+func afterHangulWord(rs []rune, i int) bool {
+	k := i - 1
+	if k >= 0 && rs[k] == ' ' {
+		k--
+	}
+	for k >= 0 && strings.ContainsRune(glossMarks, rs[k]) {
+		k--
+	}
+	return k >= 0 && isSyllable(rs[k])
+}
+
+// glossBody: what a gloss parenthesis holds, read whole (CJK punctuation
+// parts a clause into short runs, so no single run shows it).
+func glossBody(body []rune) bool {
+	n := 0
+	for _, r := range body {
+		switch {
+		case isCJKRune(r):
+			n++
+		case r == '(' || r == '（' || cjkPunct(r):
+			return false
+		}
+	}
+	if n == 0 || n > maxGlossRunes {
+		return false
+	}
+	parts := strings.FieldsFunc(string(body), func(r rune) bool { return r == ',' || r == '/' })
+	for _, p := range parts {
+		p = strings.Trim(p, " ‘“"+glossMarks)
+		if strings.ContainsFunc(p, isCJKRune) && strings.ContainsFunc(p, func(r rune) bool { return !inRun(r) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// cjkPunct: the punctuation of Chinese and Japanese text (、。，！？「」 and
+// the other ideographic and fullwidth marks), which no one word holds.
+func cjkPunct(r rune) bool {
+	if isCJKRune(r) || unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return false
+	}
+	return r >= 0x3000 && r <= 0x303F || r >= 0xFF01 && r <= 0xFF65
 }
 
 // readingAfter: the run ending at rs[j] is followed by a parenthesis that
