@@ -20,9 +20,10 @@ import (
 )
 
 // Defaults of Config. MaxTokens is large on purpose: a thinking model must
-// not be zeroed by a cap that is smaller than its reasoning.
+// not be zeroed by a cap that is smaller than its reasoning (thinking standard
+// 6: the cap covers reasoning plus answer, and the bound that matters is time).
 const (
-	DefaultMaxTokens = 8192
+	DefaultMaxTokens = 16384
 	checkerTimeout   = 120 * time.Second
 	// repeatCap is how many identical calls in a row end an episode.
 	repeatCap = 3
@@ -54,6 +55,9 @@ type Config struct {
 	// index.
 	SeedBase  int
 	MaxTokens int // per turn; 0 means DefaultMaxTokens
+	// Thinking is the reasoning mode every request asks for; the zero value
+	// is the default mode (no switch sent).
+	Thinking Thinking
 	// MaxTurns and Wall override the task's own caps when above zero.
 	MaxTurns int
 	Wall     time.Duration
@@ -107,6 +111,9 @@ type (
 		Seed        int             `json:"seed"`
 		MaxTokens   int             `json:"max_tokens"`
 		Stream      bool            `json:"stream"`
+		// The thinking switches, omitted in the default mode.
+		ReasoningEffort    string          `json:"reasoning_effort,omitempty"`
+		ChatTemplateKwargs *templateKwargs `json:"chat_template_kwargs,omitempty"`
 	}
 )
 
@@ -118,6 +125,7 @@ type reply struct {
 	prompt, cached     int
 	completion         int
 	reasoningTokens    int
+	reasoningKnown     bool // the usage block carried a reasoning count
 }
 
 type respBody struct {
@@ -144,7 +152,7 @@ type respBody struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
 		CompletionTokensDetails struct {
-			ReasoningTokens int `json:"reasoning_tokens"`
+			ReasoningTokens *int `json:"reasoning_tokens"`
 		} `json:"completion_tokens_details"`
 	} `json:"usage"`
 }
@@ -178,7 +186,10 @@ func parseReply(body []byte, turn int) (reply, error) {
 	}
 	ch := rb.Choices[0]
 	r := reply{finish: ch.FinishReason, prompt: rb.Usage.PromptTokens, completion: rb.Usage.CompletionTokens,
-		cached: rb.Usage.PromptTokensDetails.CachedTokens, reasoningTokens: rb.Usage.CompletionTokensDetails.ReasoningTokens}
+		cached: rb.Usage.PromptTokensDetails.CachedTokens}
+	if n := rb.Usage.CompletionTokensDetails.ReasoningTokens; n != nil {
+		r.reasoningTokens, r.reasoningKnown = *n, true
+	}
 	if ch.Message.Content != nil {
 		r.content = *ch.Message.Content
 	}
@@ -256,7 +267,6 @@ func historyArguments(raw string) string {
 
 // state is what the loop tracks between calls.
 type state struct {
-	pending bool // see facts.Pending
 	done    bool
 	capped  bool
 	envErr  string
@@ -313,8 +323,10 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		Seed: c.SeedBase + trial, MaxTokens: c.maxTokens(),
 		Messages: []wireMessage{{Role: "system", Content: SystemPrompt}, {Role: "user", Content: inst.Prompt}},
 	}
+	c.Thinking.apply(&req)
 	var st state
-	var reasoningTokens int
+	var reasoningTokens, capHitTurns, reasoningTurns int
+	var reasoningKnown bool
 	for turn := 0; ; turn++ {
 		if turn >= maxTurns {
 			st.capped = true
@@ -350,24 +362,33 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		}
 		tt.Content, tt.Reasoning, tt.FinishReason = r.content, r.reasoning, r.finish
 		tt.PromptTokens, tt.CachedTokens, tt.CompletionTokens = r.prompt, r.cached, r.completion
-		reasoningTokens += r.reasoningTokens
+		tt.ReasoningTokens, tt.ReasoningKnown = r.reasoningTokens, r.reasoningKnown
+		if r.reasoningKnown {
+			reasoningTokens += r.reasoningTokens
+			reasoningKnown = true
+		}
+		if r.finish == "length" {
+			capHitTurns++
+		}
+		if HasReasoning(tt) {
+			reasoningTurns++
+		}
 		rec.PromptTokens += r.prompt
 		rec.CompletionTokens += r.completion
 
 		if len(r.calls) == 0 {
-			if looksLikeCall(r.content) {
-				tt.CallAsText, st.pending = true, true
-			}
+			tt.CallAsText = looksLikeCall(r.content)
 			rec.Turns = append(rec.Turns, tt)
 			break // a turn with no call ends the episode
 		}
 		asst := wireMessage{Role: "assistant", Content: r.content}
 		var results []wireMessage
-		for _, call := range r.calls {
+		for i, call := range r.calls {
 			if st.done {
 				break // nothing after done is run
 			}
-			ac, msg := c.runCall(ectx, box, call, &st)
+			cutHere := r.finish == "length" && i == len(r.calls)-1
+			ac, msg := c.runCall(ectx, box, call, &st, cutHere)
 			tt.Calls = append(tt.Calls, ac)
 			asst.ToolCalls = append(asst.ToolCalls, wireCall{ID: call.ID, Type: "function",
 				Function: wireFunction{Name: call.Function.Name, Arguments: historyArguments(call.Function.Arguments)}})
@@ -375,9 +396,6 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 			if st.capped {
 				break
 			}
-		}
-		if r.finish == "length" && !st.done {
-			st.pending = true // the token cap cut a call
 		}
 		rec.Turns = append(rec.Turns, tt)
 		if st.done || st.capped {
@@ -389,7 +407,8 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 	rec.Elapsed = time.Since(started)
 	cancel()
 
-	f := facts{Env: st.envErr, Pending: st.pending, Capped: st.capped, Done: st.done}
+	pending, capCut := EndState(rec.Turns)
+	f := facts{Env: st.envErr, Pending: pending, CapCut: capCut, Capped: st.capped, Done: st.done}
 	v := Verdict{}
 	if st.envErr == "" {
 		v, err = judge(ctx, c.Env, dirs, inst)
@@ -405,17 +424,22 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		rec.Detail = v.Detail
 	}
 	rec.Metrics = map[string]float64{"checker_pass": b2f(v.Pass), "done_called": b2f(st.done)}
-	if reasoningTokens > 0 {
+	rec.ReasoningTokens, rec.ReasoningKnown = reasoningTokens, reasoningKnown
+	rec.Metrics["rung"] = float64(t.Rung)
+	rec.Metrics["cap_hit_turns"] = float64(capHitTurns)
+	rec.Metrics["reasoning_turns"] = float64(reasoningTurns)
+	if reasoningKnown {
 		rec.Metrics["reasoning_tokens"] = float64(reasoningTokens)
 	}
-	if v.Total > 0 {
-		rec.Metrics["checks_passed"], rec.Metrics["checks_total"] = float64(v.Passed), float64(v.Total)
+	if passed, total := declaredChecks(t, v); total > 0 {
+		rec.Metrics["checks_passed"], rec.Metrics["checks_total"] = float64(passed), float64(total)
 	}
 	if len(rec.Turns) > 0 {
 		rec.Request = rec.Turns[0].Request
 		last := rec.Turns[len(rec.Turns)-1]
 		rec.Content, rec.Reasoning = last.Content, last.Reasoning
 		rec.SentAt = rec.Turns[0].SentAt
+		rec.NoAnswer = NoAnswerTurn(last)
 	}
 	return rec
 }
@@ -429,24 +453,25 @@ func b2f(b bool) float64 {
 
 // runCall reads and runs one call, updates the state and returns the tape's
 // record of it and the tool message the model is sent.
-func (c *Config) runCall(ctx context.Context, box *toolbox, call wireCall, st *state) (tape.AgentCall, string) {
+// cutHere is true for the last call of a turn the token cap ended: its
+// arguments are cut, which is the cap's doing, and the message says so.
+func (c *Config) runCall(ctx context.Context, box *toolbox, call wireCall, st *state, cutHere bool) (tape.AgentCall, string) {
 	name, args := call.Function.Name, call.Function.Arguments
 	ac := tape.AgentCall{ID: call.ID, Name: name, Arguments: args}
 	cc := checkCall(name, args)
 	var msg string
 	if cc.validity != tape.CallExecuted {
 		ac.Validity, msg = cc.validity, cc.msg
-		st.pending = true
+		if cutHere && cc.validity == tape.CallMalformed {
+			msg = CutCallMessage(name)
+		}
 	} else {
 		r := box.run(ctx, name, cc.args)
 		ac.Validity, msg, ac.Elapsed = r.validity, r.result, r.elapsed
 		if r.validity == tape.CallExecuted {
-			st.pending = false
 			if name == ToolDone {
 				st.done = true
 			}
-		} else {
-			st.pending = true
 		}
 	}
 	ac.Result = msg
@@ -514,4 +539,19 @@ func randomMarker() string {
 		panic(fmt.Sprintf("agent: random marker: %v", err))
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// declaredChecks is the checks_passed and checks_total an episode records. A
+// task that declares its check count (Task.Checks) always reports it, so a
+// checker that exits early with no count (a missing file) is 0 of N and stays
+// in the partial-credit mean instead of leaving it; a task that declares none
+// reports what its checker said.
+func declaredChecks(t *Task, v Verdict) (passed, total int) {
+	if t.Checks <= 0 {
+		return v.Passed, v.Total
+	}
+	if v.Total == t.Checks {
+		return v.Passed, t.Checks
+	}
+	return 0, t.Checks
 }

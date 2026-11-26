@@ -2,8 +2,10 @@
 // and prints one line per episode and a plain-text summary. It is the smoke
 // of internal/agent before the suite is wired into `toktape eval`.
 //
-//	agentsmoke --base-url http://127.0.0.1:8080 --model NAME --trials 2 --out agent.tape.json
-//	agentsmoke --reference            # no model: the reference solutions through the sandbox
+//	agentsmoke --base-url http://127.0.0.1:8080 --model NAME --out agent.tape.json
+//	agentsmoke --base-url ... --model NAME --thinking off --trials 3 --budget 2h
+//	agentsmoke --summary agent.tape.json   # reprint a tape's summary under the current rules
+//	agentsmoke --reference                 # no model: the reference solutions through the sandbox
 package main
 
 import (
@@ -12,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"time"
 
 	"github.com/midagedev/toktape/internal/agent"
@@ -32,15 +33,18 @@ func run() error {
 		baseURL   = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
 		model     = flag.String("model", "", "the model name to send")
 		apiKey    = flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "bearer token, if the server wants one")
-		trials    = flag.Int("trials", 1, "episodes per task")
+		trials    = flag.Int("trials", 1, "episodes per task (trials differ by request seed; at temperature 0 a server may still return the same reply)")
 		temp      = flag.Float64("temperature", 0, "sampling temperature")
 		seed      = flag.Int("seed", 0, "request seed of trial 0; trial n sends seed+n")
 		fixture   = flag.Uint64("fixture-seed", 0, "seed that generates the tasks' fixtures")
-		tasksFlag = flag.String("tasks", "all", "task ids or families, comma separated")
+		tasksFlag = flag.String("tasks", "all", "task ids, families, or upper (rungs 2-4) / floor (rungs 0-1), comma separated")
 		maxTurns  = flag.Int("max-turns", 0, "override every task's turn cap (0: the task's own)")
-		wall      = flag.Duration("wall", 0, "override every task's wall cap per episode (0: the task's own)")
-		maxTokens = flag.Int("max-tokens", agent.DefaultMaxTokens, "max_tokens per turn")
+		wall      = flag.Duration("wall", 0, "override every task's wall cap per episode; a turn in flight is cancelled at it (0: the task's own)")
+		budget    = flag.Duration("budget", 0, "wall budget of the whole run: no episode starts after it, and the tasks left out are printed by family (0: none)")
+		maxTokens = flag.Int("max-tokens", agent.DefaultMaxTokens, "max_tokens per turn, reasoning plus answer")
+		thinking  = flag.String("thinking", "default", "default (send no switch), off, a level the server lists in /props, or max (its highest level)")
 		out       = flag.String("out", "", "write the tape here")
+		summary   = flag.String("summary", "", "reprint the summary of this tape under the current outcome rules and exit")
 		sandbox   = flag.String("sandbox", "auto", "auto, container or userns")
 		image     = flag.String("image", agent.DefaultImage, "container image (python3 and coreutils)")
 		workRoot  = flag.String("work-root", "", "where episodes live; must be under $HOME for a container VM")
@@ -49,13 +53,21 @@ func run() error {
 	)
 	flag.Parse()
 
+	if *summary != "" {
+		return reprint(*summary)
+	}
 	all, err := agent.Tasks()
 	if err != nil {
 		return err
 	}
 	if *list {
+		fmt.Printf("%-14s %-12s %-4s %-5s %-9s %s\n", "id", "family", "rung", "ref", "max_turns", "wall")
 		for _, t := range all {
-			fmt.Printf("%-10s %-8s max_turns=%d wall=%ds\n", t.ID, t.Family, t.MaxTurns, t.WallS)
+			inst, err := t.Instantiate(*fixture)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%-14s %-12s %-4d %-5d %-9d %ds\n", t.ID, t.Family, t.Rung, len(inst.Reference), t.MaxTurns, t.WallS)
 		}
 		return nil
 	}
@@ -65,6 +77,19 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// The thinking mode is settled before any sandbox or episode: a level the
+	// server does not list is refused by name here.
+	var th agent.Thinking
+	if !*reference {
+		if *baseURL == "" {
+			return fmt.Errorf("--base-url is required (or --reference, --list, --summary)")
+		}
+		th, err = agent.ResolveThinking(ctx, nil, *baseURL, *thinking)
+		if err != nil {
+			return err
+		}
+	}
 
 	env, root, err := agent.OpenEnv(ctx, agent.EnvConfig{Mode: *sandbox, Image: *image, WorkRoot: *workRoot})
 	if err != nil {
@@ -84,33 +109,35 @@ func run() error {
 			if err != nil || !v.Pass {
 				status, bad = "FAIL", bad+1
 			}
-			fmt.Printf("%-10s %s steps=%d %s %v\n", t.ID, status, n, v.Detail, err)
+			fmt.Printf("%-14s %s steps=%d checks=%d/%d %s %v\n", t.ID, status, n, v.Passed, v.Total, v.Detail, err)
 		}
 		if bad > 0 {
 			return fmt.Errorf("%d reference solutions failed", bad)
 		}
 		return nil
 	}
-	if *baseURL == "" {
-		return fmt.Errorf("--base-url is required (or --reference, --list)")
-	}
 
 	cfg := &agent.Config{
 		BaseURL: *baseURL, Model: *model, APIKey: *apiKey, Temperature: *temp, SeedBase: *seed,
-		MaxTokens: *maxTokens, MaxTurns: *maxTurns, Wall: *wall, Env: env, WorkRoot: root,
+		MaxTokens: *maxTokens, MaxTurns: *maxTurns, Wall: *wall, Env: env, WorkRoot: root, Thinking: th,
 		Retries: []time.Duration{2 * time.Second, 10 * time.Second}, Start: time.Now(),
 	}
+	fmt.Printf("%s: %d tasks x %d trials, budget %s\n", agent.Meta{Model: *model, Thinking: th.Name(), Requested: th.Requested}.RowName(), len(tasks), *trials, orNone(*budget))
 	started := time.Now()
-	recs, runErr := cfg.Run(ctx, agent.RunOptions{Tasks: tasks, Trials: *trials, FixtureSeed: *fixture, Progress: func(r tape.EvalRecord) {
+	res, runErr := cfg.RunBudgeted(ctx, agent.RunOptions{Tasks: tasks, Trials: *trials, FixtureSeed: *fixture, Budget: *budget, Progress: func(r tape.EvalRecord) {
 		var p, c, o int
 		for _, t := range r.Turns {
 			p, c, o = p+t.PromptTokens, c+t.CachedTokens, o+t.CompletionTokens
 		}
-		fmt.Printf("%-10s trial=%d %-8s turns=%-2d wall=%-6s tokens in/cached/out=%d/%d/%d %s\n",
+		fmt.Printf("%-14s trial=%d %-8s turns=%-2d wall=%-6s tokens in/cached/out=%d/%d/%d %s\n",
 			r.ItemID, r.Trial, r.Outcome, len(r.Turns), r.Elapsed.Round(time.Second), p, c, o, firstNonEmpty(r.Error, r.Detail))
 	}})
+	recs := res.Records
 	if len(recs) == 0 {
-		return runErr
+		if runErr != nil {
+			return runErr
+		}
+		return fmt.Errorf("no episode ran")
 	}
 
 	sha, err := agent.SetSHA256()
@@ -125,14 +152,25 @@ func run() error {
 	}
 	pins := agent.Pins{ToolMode: "native", MaxTurns: mt, Trials: *trials, PromptSHA: agent.PromptSHA(), Revision: agent.TaskRevision, SHA: sha}
 	rows := agent.Summarize(recs, pins, eval.Wilson)
-	printSummary(rows)
+	meta := agent.Meta{Model: *model, Server: *baseURL, Thinking: th.Name(), Requested: th.Requested, MaxTokens: *maxTokens,
+		Trials: *trials, Temperature: *temp, Seed: *seed, Sandbox: env.Kind(),
+		Skipped: res.SkippedByFamily(), BudgetHit: res.BudgetHit, Budget: *budget, Elapsed: time.Since(started)}
+	fmt.Println()
+	agent.WriteReport(os.Stdout, recs, rows, meta)
 
 	if *out != "" {
-		sum := &tape.EvalSummary{Suites: rows, Temperature: *temp, Seed: *seed, Thinking: "server default", Sandbox: env.Kind()}
+		obs := agent.Observe(recs)
+		sum := &tape.EvalSummary{Suites: rows, Temperature: *temp, Seed: *seed, Thinking: th.Name(), MaxTokens: *maxTokens,
+			ReasoningItems: obs.ReasoningTurns, ReasoningKnown: obs.KnownTurns, ReasoningTokens: obs.ReasoningTokens, OutputTokens: obs.KnownOutputTokens,
+			CapHits: obs.CapHitTurns, NoAnswer: obs.NoAnswerTurns, Sandbox: env.Kind()}
+		note := fmt.Sprintf("agentsmoke: model=%s thinking=%s asked=%s max_tokens=%d wall=%s budget=%s fixture_seed=%d image=%s; reasoning counts are over turns",
+			*model, th.Name(), *thinking, *maxTokens, *wall, orNone(*budget), *fixture, *image)
+		if n := len(res.Skipped); n > 0 {
+			note += fmt.Sprintf("; %d episodes not run (%v)", n, res.SkippedByFamily())
+		}
 		tp := &tape.Tape{Schema: tape.SchemaVersion, Evals: recs, Summary: tape.RunSummary{
 			ID: started.Format("20060102-150405") + "-agent", StartedAt: started, FinishedAt: time.Now(), Concurrency: 1,
-			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum,
-			Note: fmt.Sprintf("agentsmoke: model=%s max_tokens=%d wall=%s fixture_seed=%d image=%s", *model, *maxTokens, *wall, *fixture, *image),
+			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum, Note: note,
 		}}
 		if err := tape.Write(*out, tp); err != nil {
 			return err
@@ -140,6 +178,27 @@ func run() error {
 		fmt.Println("tape:", *out)
 	}
 	return runErr
+}
+
+// reprint prints a tape's summary under the current rules.
+func reprint(path string) error {
+	tp, err := tape.Read(path)
+	if err != nil {
+		return err
+	}
+	recs, rows, meta := agent.SummaryFromTape(tp, eval.Wilson)
+	if len(recs) == 0 {
+		return fmt.Errorf("%s holds no agent episodes", path)
+	}
+	agent.WriteReport(os.Stdout, recs, rows, meta)
+	return nil
+}
+
+func orNone(d time.Duration) string {
+	if d <= 0 {
+		return "none"
+	}
+	return d.String()
 }
 
 func firstNonEmpty(a, b string) string {
@@ -150,33 +209,4 @@ func firstNonEmpty(a, b string) string {
 		b = b[:100]
 	}
 	return b
-}
-
-func printSummary(rows []tape.EvalSuiteSummary) {
-	fmt.Println()
-	for _, r := range rows {
-		name := "agent"
-		if r.Family != "" {
-			name += "/" + r.Family
-		}
-		a := r.Agent
-		fmt.Printf("%-14s completion %d/%d (first-trial 95%% interval %.0f-%.0f%%), pass-all %d/%d tasks, env errors %d\n",
-			name, r.Correct, r.N, 100*r.WilsonLo, 100*r.WilsonHi, a.PassAll, a.TasksAll, r.Errors)
-		fmt.Printf("%-14s outcomes %s | calls %s | call-as-text turns %d\n", "", counts(a.Outcomes), counts(a.Calls), a.CallAsText)
-		fmt.Printf("%-14s tokens prompt %d (cached %d) output %d | median turns %.1f wall %s (passing)\n", "",
-			a.PromptTokens, a.CachedTokens, a.OutputTokens, a.MedianTurns, a.MedianWall.Round(time.Second))
-	}
-}
-
-func counts(m map[string]int) string {
-	var parts []string
-	for _, k := range []string{"pass", "format", "budget", "wrong", "no-done", "env", "malformed", "schema", "refused", "executed"} {
-		if v, ok := m[k]; ok {
-			parts = append(parts, fmt.Sprintf("%s=%d", k, v))
-		}
-	}
-	if len(parts) == 0 {
-		return "-"
-	}
-	return strings.Join(parts, " ")
 }

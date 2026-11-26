@@ -248,12 +248,23 @@ func TestExecutedCallAfterABadOneClearsIt(t *testing.T) {
 	}
 }
 
-func TestTruncatedCallIsFormat(t *testing.T) {
+// TestTruncatedCallIsBudget: a call the token cap cut in the middle is the
+// cap's doing (thinking standard 6), so the episode ends budget, not format.
+// 2026-11-26: stage 1 called it format; the stage-1 Hy4 tape shows four such
+// cuts that read as the model's malformed calls. FAIL-first: with the old
+// rule (Pending set by length) this test sees "format".
+func TestTruncatedCallIsBudget(t *testing.T) {
 	inst := instance(t, "tool-io-2")
 	f := newFake(t, answer("", "length", callSpec{ToolWriteFile, `{"path": "site/a.html", "content": "<html><scr`}), answer("", "stop"))
 	rec := toolCfg(t, f).RunEpisode(context.Background(), inst, 0, 0)
-	if rec.Outcome != tape.OutcomeFormat || rec.Turns[0].FinishReason != "length" {
+	if rec.Outcome != tape.OutcomeBudget || rec.Turns[0].FinishReason != "length" {
 		t.Fatalf("outcome %q finish %q", rec.Outcome, rec.Turns[0].FinishReason)
+	}
+	if got := rec.Turns[0].Calls[0].Validity; got != tape.CallMalformed {
+		t.Errorf("the tape keeps the schema's validity for the cut call: %q", got)
+	}
+	if !strings.Contains(rec.Turns[0].Calls[0].Result, "max_tokens cap") {
+		t.Errorf("the model is told the cap cut its call: %q", rec.Turns[0].Calls[0].Result)
 	}
 }
 
@@ -298,9 +309,13 @@ func TestWallCapInsideARequestIsBudgetNotEnv(t *testing.T) {
 	f := newFake(t, func(w http.ResponseWriter) { time.Sleep(2 * time.Second); answer("late", "stop")(w) })
 	cfg := toolCfg(t, f)
 	cfg.Wall = 200 * time.Millisecond
+	t0 := time.Now()
 	rec := cfg.RunEpisode(context.Background(), inst, 0, 0)
 	if rec.Outcome != tape.OutcomeBudget || rec.Error != "" {
 		t.Fatalf("outcome %q error %q", rec.Outcome, rec.Error)
+	}
+	if d := time.Since(t0); d > 1500*time.Millisecond {
+		t.Errorf("the wall cap did not stop the turn in flight: the episode took %s", d)
 	}
 }
 
@@ -394,6 +409,7 @@ func TestOutcomeOrder(t *testing.T) {
 		{facts{Env: "x", DonePassed: true, Pending: true, Capped: true, Done: true}, tape.OutcomeEnv},
 		{facts{DonePassed: true, Pending: true, Capped: true, Done: true}, tape.OutcomePass},
 		{facts{Pending: true, Capped: true, Done: true}, tape.OutcomeFormat},
+		{facts{CapCut: true, Done: true}, tape.OutcomeBudget},
 		{facts{Capped: true, Done: true}, tape.OutcomeBudget},
 		{facts{Done: true}, tape.OutcomeWrong},
 		{facts{}, tape.OutcomeNoDone},

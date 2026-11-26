@@ -29,11 +29,20 @@ func TestTaskSetLoads(t *testing.T) {
 			t.Errorf("%s: canary %q", tk.ID, tk.Canary)
 		}
 	}
-	want := map[string]int{"tool-io": 5, "fix": 2, "spec": 2, "edit": 1, "shell": 1, "build": 1}
+	want := map[string]int{"tool-io": 5, "fix": 5, "spec": 6, "edit": 1, "shell": 1, "feature": 4, "investigate": 3, "build": 3}
 	for f, n := range want {
 		if count[f] != n {
 			t.Errorf("family %s has %d tasks, the ladder has %d", f, count[f], n)
 		}
+	}
+	// The ladder weighs the upper rungs: the floor is the 8 tasks of rungs 0
+	// and 1, and the headline (rungs 2-4) has at least twice as many.
+	rungs := map[int]int{}
+	for _, tk := range tasks {
+		rungs[tk.Rung]++
+	}
+	if floor := rungs[0] + rungs[1]; floor != 8 || len(tasks)-floor < 2*floor {
+		t.Errorf("rungs %v: want a floor of 8 and an upper part of at least 16", rungs)
 	}
 	sha, err := SetSHA256()
 	if err != nil || len(sha) != 64 {
@@ -68,6 +77,9 @@ func TestSelfTest(t *testing.T) {
 				v, n, err := RunReference(ctx, env, root, inst)
 				if err != nil || !v.Pass {
 					t.Fatalf("the reference solution (%d steps): pass=%v err=%v detail=%q", n, v.Pass, err, v.Detail)
+				}
+				if (v.Total >= ManyChecks || tk.Checks > 0) && tk.Checks != v.Total {
+					t.Errorf("task.json declares %d checks, the reference's checker ran %d: declare the count (rungs and partial credit read it)", tk.Checks, v.Total)
 				}
 				if tk.Family == "build" && (v.Total < 30 || v.Passed != v.Total) {
 					t.Errorf("the build rung reports %d/%d checks; it must run at least 30 and pass all of them", v.Passed, v.Total)
