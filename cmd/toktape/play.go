@@ -57,7 +57,7 @@ func runPlay(ctx context.Context, c *cli, args []string) int {
 			return c.usagef("toktape play: --against %s is not an embedding tape", *against)
 		}
 	}
-	if !isTTY(c.stdout) {
+	if !isTerminalFile(c.stdout) {
 		return c.fail(failure{
 			code: exitUsage,
 			msg:  "toktape play: needs a terminal",

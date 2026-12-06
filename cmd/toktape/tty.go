@@ -30,10 +30,12 @@ func isTTY(w io.Writer) bool {
 // isTerminalFile reports whether w is a file the operating system says is a
 // terminal (isatty; GetConsoleMode on Windows), which is stricter than isTTY:
 // /dev/null is a character device and no terminal, and a screen drawn into it
-// is drawn for no one (recgap5, 2026-12-06). It is the question for the verb
-// that cannot do its job without one, chat; isTTY stays the cheaper test of the
-// two decisions in its comment, where a wrong "yes" costs a line of output and
-// not a session.
+// is drawn for no one (recgap5, 2026-12-06). It is the question for every
+// screen: chat, which cannot do its job without one, and record --tui and play
+// (recgap6), which would draw an alternate screen into /dev/null. isTTY stays
+// the cheaper test of the two decisions in its comment (the redrawn spinner
+// line, the plain lines), where a wrong "yes" costs a line of output and not a
+// session.
 func isTerminalFile(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && term.IsTerminal(f.Fd())

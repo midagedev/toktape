@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	osexec "os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -214,45 +213,28 @@ func TestRecordTUIOnAPipeStopsOnSIGHUP(t *testing.T) {
 	}
 }
 
-// A recording on the live screen keeps its streams when the terminal hangs up
-// (recgap5, 2026-12-06). --tui was left out of SIGHUP on the reasoning that its
-// terminal is the thing that went away; what that cost was the tape: a dropped
-// ssh killed the process with the streams unsaved, as it did chat's session
-// until recgap4. Now the hangup is a stop like the others: the screen closes,
-// the streams are kept as cut, one line names the signal and the tape, exit 6.
+// --tui with stdout on /dev/null is a plain run too (recgap6, 2026-12-06). The
+// check was the character-device bit, which /dev/null has, so the live screen
+// was drawn into the null device and a dropped ssh was taken for a screen's
+// hangup. record.go asks isTerminalFile (isatty), as chat does: the child falls
+// back to progress lines, says so on stderr, and the SIGHUP stops it with its
+// partial tape and exit 6 like any plain run. recgap5's own test of the hangup
+// of a recording on the screen was run on /dev/null; it is
+// TestRecordTUIOnARealPTYHangupKeepsTheStreams now, on a pty, with the same
+// assertions.
 //
-// The child runs the real main with stdout on the null device — a character
-// device, which is all record's screen check asks (isTTY) — and its keys on a
-// stdin pipe the test holds and never types into; the test sends SIGHUP once
-// the stream has delivered its tokens. The run must be on the screen, not the
-// plain fallback (the fallback says so on stderr).
-//
-// FAIL-first: with record's screen out of sessionStops (Watch without Hangup)
-// the child dies of SIGHUP: a signal status, no tape.
-func TestRecordTUIHangupKeepsTheStreams(t *testing.T) {
+// FAIL-first: with record.go's screen check back to isTTY the child enters the
+// alternate screen on /dev/null and the fallback line is never said.
+func TestRecordTUIOnTheNullDeviceIsAPlainRun(t *testing.T) {
 	srv := newStopServer(t, 8, 0, 1)
 	out := t.TempDir()
 	cmd := childCommand(t, srv, out, "--tui")
-	cmd.Env = append(cmd.Env, "TOKTAPE_TUI_KEYS_ON_STDIN=1")
-	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = null.Close() })
-	if !isTTY(null) {
-		t.Skip("this platform's null device is not a character device")
-	}
-	keysR, keysW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = keysW.Close() })
+	null := nullStandIn(t)
 	var stderr syncBuffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = keysR, null, &stderr
+	cmd.Stdout, cmd.Stderr = null, &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	_ = keysR.Close() // the child holds its end
 	kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
 	defer kill.Stop()
 	select {
@@ -269,23 +251,15 @@ func TestRecordTUIHangupKeepsTheStreams(t *testing.T) {
 	if code := exitOf(t, waitErr); code != 6 {
 		t.Fatalf("the child ended with %v, want exit 6 (a signal status means SIGHUP killed it)\nstderr:\n%s", waitErr, stderr.String())
 	}
-	if strings.Contains(stderr.String(), "using progress lines instead") {
-		t.Fatalf("the run fell back to plain lines, so the screen was not what stopped:\n%s", stderr.String())
+	if !strings.Contains(stderr.String(), "--tui needs a terminal on stdout; using progress lines instead") {
+		t.Errorf("the run did not fall back to plain lines:\n%s", stderr.String())
 	}
-	tp, path := firstTape(t, out)
+	tp, _ := firstTape(t, out)
 	if len(tp.Requests) != 1 || len(tp.Requests[0].Tokens) != 8 || !tp.Requests[0].Prompt.Cut {
 		t.Fatalf("the tape holds %d streams; want 1 with the 8 tokens, cut", len(tp.Requests))
 	}
 	if marker := "stopped after 8 tokens on 1 stream: interrupted by SIGHUP"; !hasWarning(tp, marker) {
 		t.Errorf("warnings %q lack %q", tp.Summary.Warnings, marker)
-	}
-	if lines := stopLine(stderr.String()); len(lines) != 1 ||
-		!strings.HasPrefix(lines[0], "toktape: interrupted by SIGHUP after 8 tokens on 1 stream; partial tape ") ||
-		!strings.HasSuffix(lines[0], filepath.Base(path)) {
-		t.Errorf("stop lines %q, want one naming SIGHUP and the tape\nstderr:\n%s", lines, stderr.String())
-	}
-	if strings.Contains(stderr.String(), "tui:") {
-		t.Errorf("the screen's teardown was reported as an error:\n%s", stderr.String())
 	}
 }
 

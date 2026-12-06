@@ -214,6 +214,10 @@ func chatKeysAvailable(stdinIsTerminal bool, controllingTerminal func() bool) bo
 	return stdinIsTerminal || controllingTerminal()
 }
 
+// runChatScreen is the chat screen, a package var for the reason runScreen is
+// one (recgap6, 2026-12-06). Production never assigns it.
+var runChatScreen = tui.RunChat
+
 // chatTUI runs one session under the chat screen and, once the screen is
 // gone, saves the tape and prints the card into the scrollback.
 //
@@ -333,7 +337,7 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		}
 	}
 
-	screenErr := tui.RunChat(ctx, tui.ChatOptions{
+	screenErr := runChatScreen(ctx, tui.ChatOptions{
 		Events: events, Out: c.stdout, In: tuiInput, Colour: true, Start: start,
 		Send: sendTurn, Cancel: cancelTurn,
 	})
@@ -361,7 +365,10 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		cancel()
 		<-opened
 	}
-	if screenErr != nil {
+	// The screen's own error is news unless the stop took the terminal away: on
+	// a hangup it is the dead terminal's, and the stop's line says that
+	// (stopTookScreenErr; recgap6, 2026-12-06).
+	if screenErr != nil && !stopTookScreenErr(stop, screenErr) {
 		fmt.Fprintf(c.stderr, "toktape: %v\n", screenErr)
 	}
 
@@ -432,7 +439,8 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 // stopExplains says whether a failed write of the card is what stop already
 // took away: a broken pipe after SIGPIPE, and any write at all after SIGHUP,
 // because the terminal the card goes to is the thing that hung up (recgap4,
-// 2026-12-06; a write to a hung-up pty fails with EIO, not EPIPE).
+// 2026-12-06; a write to a hung-up pty fails with EIO, not EPIPE). The screen's
+// own error on the way out is asked the same way (stopTookScreenErr).
 func stopExplains(stop *interrupt.Signal, werr error) bool {
 	switch stop.Sig {
 	case syscall.SIGPIPE:
@@ -441,6 +449,19 @@ func stopExplains(stop *interrupt.Signal, werr error) bool {
 		return true
 	}
 	return false
+}
+
+// stopTookScreenErr says whether the screen's own error is what the stop took
+// away, so that the stop's line is the one line (recgap6, 2026-12-06): the
+// screen reads and draws on the terminal, and a hangup (or a broken stdout) is
+// the reason its last read or write fails, as it is for the card. bubbletea
+// reports it as a read error of the dead tty, or from its start-up when the
+// hangup came before the screen was up, and which of the two the stop's context
+// has been cancelled for by then is the order of two goroutines. A nil stop (the
+// user left with /exit, or q) explains nothing, and neither does a stop by a
+// signal that leaves the terminal alive: SIGINT and SIGTERM.
+func stopTookScreenErr(stop *interrupt.Signal, screenErr error) bool {
+	return stop != nil && stopExplains(stop, screenErr)
 }
 
 // reportChatStopped is the one line a stopped chat ends with, after its tape is

@@ -256,10 +256,10 @@ func hasWarning(tp *tape.Tape, want string) bool {
 // writes a temporary file and renames it (internal/tape/io.go), so an exit at
 // an arbitrary instant leaves no half tape. "Runs plain" is the mode that will
 // run (recordRunsPlain): --tui with stdout on a terminal is a screen, --tui
-// with stdout on a pipe falls back to plain. FAIL-first: with record out of
+// with stdout on a pipe or /dev/null falls back to plain. FAIL-first: with record out of
 // secondSignalExits the plain rows below report false.
 func TestOnlyAVerbWithoutAScreenExitsOnASecondSignal(t *testing.T) {
-	tty, pipe := terminalStandIn(t), pipeStandIn(t)
+	tty, pipe, null := terminalStandIn(t), pipeStandIn(t), nullStandIn(t)
 	for _, tc := range []struct {
 		verb   string
 		args   []string
@@ -272,13 +272,16 @@ func TestOnlyAVerbWithoutAScreenExitsOnASecondSignal(t *testing.T) {
 		{"record", []string{"--url", "x"}, tty, true},
 		{"record", []string{"--tui"}, tty, false},
 		{"record", []string{"--tui"}, pipe, true},
+		// recgap6, 2026-12-06: --tui on /dev/null is a plain run too, as record.go
+		// asks isTerminalFile; a character device is not a terminal
+		{"record", []string{"--tui"}, null, true},
 		{"chat", []string{"chat"}, tty, false},
 		{"chat", []string{"chat"}, pipe, false},
 		{"play", []string{"play", "x.tape"}, tty, false},
 		{"check", []string{"check"}, pipe, false},
 	} {
 		if got := secondSignalExits(tc.verb, tc.args, tc.stdout); got != tc.want {
-			t.Errorf("secondSignalExits(%q, %q, tty=%v) = %v, want %v", tc.verb, tc.args, isTTY(tc.stdout), got, tc.want)
+			t.Errorf("secondSignalExits(%q, %q, tty=%v) = %v, want %v", tc.verb, tc.args, isTerminalFile(tc.stdout), got, tc.want)
 		}
 	}
 }

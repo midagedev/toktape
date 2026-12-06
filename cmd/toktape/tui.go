@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/tape"
 	"github.com/midagedev/toktape/internal/tui"
@@ -27,6 +28,12 @@ const tuiQueue = 8192
 // it is nil, which leaves bubbletea reading the real terminal; a test replaces
 // it with a pipe so the quit key can be delivered without a PTY.
 var tuiInput io.Reader
+
+// runScreen is the live screen. A package var for the same reason tuiInput is
+// one: a test gives recordTUI the screen's own error on a terminal that has hung
+// up, after the stop that explains it, which no terminal hands out on demand
+// (recgap6, 2026-12-06). Production never assigns it.
+var runScreen = tui.Run
 
 // recordGrid is the tile grid --grid asked for, left here by runRecord.
 //
@@ -98,7 +105,7 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 		res <- result{tp: tp, arts: arts, stop: stop, err: saveErr}
 	}()
 
-	screenErr := tui.Run(ctx, tui.Options{
+	screenErr := runScreen(ctx, tui.Options{
 		Events: events, Out: c.stdout, In: tuiInput, Colour: true, Grid: recordGrid,
 	})
 	cancel()
@@ -107,7 +114,14 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 	if r.err != nil && r.tp == nil {
 		return c.reportRecordError(r.err, opts.BaseURL != "")
 	}
-	if screenErr != nil {
+	// The screen's own error is news unless the stop took the terminal away: a
+	// hangup is the thing the screen read and drew on, and its error on the way
+	// out is the stop's line already (stopTookScreenErr; recgap6, 2026-12-06).
+	var stopSig *interrupt.Signal
+	if r.stop != nil {
+		stopSig = stopSignal(r.stop)
+	}
+	if screenErr != nil && !stopTookScreenErr(stopSig, screenErr) {
 		fmt.Fprintf(c.stderr, "toktape: %v\n", screenErr)
 	}
 	if r.err != nil {
@@ -123,7 +137,7 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 		return code
 	}
 	if r.stop != nil {
-		if sig := stopSignal(r.stop); werr != nil && (sig == nil || !stopExplains(sig, werr)) {
+		if werr != nil && !(stopSig != nil && stopExplains(stopSig, werr)) {
 			c.outputLost(werr, r.arts.tape)
 		}
 		return c.reportStopped(r.stop, r.arts)

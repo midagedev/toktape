@@ -377,7 +377,7 @@ func runRecord(ctx context.Context, c *cli, args []string) int {
 	cfg := recordConfig{outDir: *f.outDir, card: !*f.noCard, format: format, quiet: *f.quiet}
 
 	if *f.useTUI {
-		if isTTY(c.stdout) {
+		if isTerminalFile(c.stdout) {
 			return recordTUI(ctx, c, opts, cfg)
 		}
 		fmt.Fprintln(c.stderr, "toktape: --tui needs a terminal on stdout; using progress lines instead")

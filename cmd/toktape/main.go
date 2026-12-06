@@ -77,11 +77,13 @@ func sessionStops(verb string) bool {
 // recordRunsPlain says whether a record invocation runs without the live
 // screen, from what record.go will do and not from what the arguments ask:
 // the screen runs when --tui is on and stdout is a terminal, and --tui with
-// stdout on a pipe falls back to progress lines (recgap, 2026-12-06). Decided
-// from the arguments alone, that fallback run was a screen as far as SIGHUP was
-// concerned, and a dropped ssh killed it with no partial tape.
+// stdout on a pipe, or on /dev/null, falls back to progress lines (recgap,
+// 2026-12-06). Decided from the arguments alone, that fallback run was a screen
+// as far as SIGHUP was concerned, and a dropped ssh killed it with no partial
+// tape. The terminal is isTerminalFile's (isatty), the same question record.go
+// asks: a character device is not enough, /dev/null is one (recgap6).
 func recordRunsPlain(args []string, stdout io.Writer) bool {
-	return !(tuiAsked(args) && isTTY(stdout))
+	return !(tuiAsked(args) && isTerminalFile(stdout))
 }
 
 // tuiAsked reads --tui off the raw arguments the way the flag package would:

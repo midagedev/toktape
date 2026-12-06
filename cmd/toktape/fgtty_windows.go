@@ -8,9 +8,13 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-// foregroundGroup is false on Windows: there is no process-group model, and the
-// question here is not about one (see controllingTerminal).
-func foregroundGroup(*os.File) bool { return false }
+// foregroundTTY is no terminal on Windows (recgap6, 2026-12-06). There is no
+// /dev/tty to open and no foreground process group to ask, so the two callers,
+// publish's first-run question and the clipboard's OSC 52 write, take their
+// no-terminal branch: publish names --yes, the clipboard says it is not reached.
+// It used to open "/dev/tty" to find that out. A console's CONIN$ and CONOUT$
+// could answer both; that is a feature of its own, not this stub's.
+func foregroundTTY() (*os.File, bool) { return nil, false }
 
 // openConsoleInput opens the console's input buffer the way bubbletea does when
 // stdin is not a console (tty_windows.go): CONIN$. A process with no console

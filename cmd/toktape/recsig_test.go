@@ -488,18 +488,34 @@ func TestRecordTUISignalRestoresTheScreenThenKeepsTheStreams(t *testing.T) {
 	}
 }
 
-// terminalStandIn is a stdout isTTY reads as a terminal: /dev/null is a
-// character device, which is the whole of what isTTY asks (tty.go). A pipe is
-// the other kind.
+// terminalStandIn is a stdout the program reads as a terminal: the slave of a
+// real pty, which both isTTY (a character device) and isTerminalFile (isatty)
+// say yes to (recgap6, 2026-12-06). It was /dev/null, which only the first
+// does, until the screens asked the second. A real pty and not an injected
+// predicate, so that the test asks the same operating-system question the
+// program does and nothing in the program is there for the test. Nothing reads
+// or writes it: the decisions only ask what it is. A platform without ptys
+// skips the test.
 func terminalStandIn(t *testing.T) *os.File {
 	t.Helper()
-	f, err := os.Open(os.DevNull)
+	_, slave := openPTY(t)
+	if !isTerminalFile(slave) {
+		t.Skip("this platform's pty slave is not a terminal")
+	}
+	return slave
+}
+
+// nullStandIn is a stdout that is a character device and no terminal: /dev/null,
+// where a screen would be drawn for no one.
+func nullStandIn(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close() })
-	if !isTTY(f) {
-		t.Skip("this platform's null device is not a character device")
+	if !isTTY(f) || isTerminalFile(f) {
+		t.Skip("this platform's null device is not a character device that is no terminal")
 	}
 	return f
 }
