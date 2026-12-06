@@ -1,0 +1,183 @@
+//go:build !windows
+
+package interrupt
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// survive keeps the test process alive when the handler under test is missing:
+// without it the signal this test sends itself would end the whole test
+// binary, and a broken handler would read as a crash, not as a failed
+// assertion.
+func survive(t *testing.T) {
+	t.Helper()
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, os.Interrupt, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(guard) })
+}
+
+func send(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitDone(t *testing.T, ctx context.Context) {
+	t.Helper()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the context did not end within 5 s of the signal")
+	}
+}
+
+func TestWatchCancelsWithTheSignalAsCause(t *testing.T) {
+	for _, tc := range []struct {
+		sig  syscall.Signal
+		name string
+	}{{syscall.SIGTERM, "SIGTERM"}, {syscall.SIGINT, "SIGINT"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			survive(t)
+			ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+			defer stop()
+			if Cause(ctx) != nil || Reason(ctx) != "interrupted" {
+				t.Fatalf("a live context: cause %v, reason %q", Cause(ctx), Reason(ctx))
+			}
+			send(t, tc.sig)
+			waitDone(t, ctx)
+			if c := Cause(ctx); c == nil || c.Sig != tc.sig {
+				t.Errorf("cause %v, want %s", c, tc.name)
+			}
+			if got, want := Reason(ctx), "interrupted by "+tc.name; got != want {
+				t.Errorf("reason %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestStopWithoutASignalIsNotASignal(t *testing.T) {
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, true)
+	stop()
+	stop() // twice is fine
+	if ctx.Err() == nil || Cause(ctx) != nil || Reason(ctx) != "interrupted" {
+		t.Errorf("after stop: err %v, cause %v, reason %q", ctx.Err(), Cause(ctx), Reason(ctx))
+	}
+}
+
+// exitSpy replaces Exit for one test and records its codes.
+type exitSpy struct {
+	mu    sync.Mutex
+	codes []int
+	hit   chan struct{}
+}
+
+func spyOnExit(t *testing.T) *exitSpy {
+	t.Helper()
+	spy := &exitSpy{hit: make(chan struct{}, 4)}
+	prev := Exit
+	Exit = func(code int) {
+		spy.mu.Lock()
+		spy.codes = append(spy.codes, code)
+		spy.mu.Unlock()
+		spy.hit <- struct{}{}
+	}
+	t.Cleanup(func() { Exit = prev })
+	return spy
+}
+
+func TestSecondSignalExitsAtOnce(t *testing.T) {
+	survive(t)
+	spy := spyOnExit(t)
+	var out bytes.Buffer
+	ctx, stop := Watch(context.Background(), &out, true)
+	defer stop()
+
+	send(t, syscall.SIGTERM)
+	waitDone(t, ctx)
+	select {
+	case <-spy.hit:
+		t.Fatal("the first signal ended the process")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	send(t, syscall.SIGINT)
+	select {
+	case <-spy.hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second signal did not end the process")
+	}
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.codes) != 1 || spy.codes[0] != ExitCode {
+		t.Errorf("exit codes %v, want [%d]", spy.codes, ExitCode)
+	}
+	if !strings.Contains(out.String(), "second signal (SIGINT): exiting at once") {
+		t.Errorf("the line on the stream: %q", out.String())
+	}
+}
+
+func TestSecondSignalIsAbsorbedWithoutTheOptIn(t *testing.T) {
+	survive(t)
+	spy := spyOnExit(t)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+	defer stop()
+	send(t, syscall.SIGTERM)
+	waitDone(t, ctx)
+	send(t, syscall.SIGTERM)
+	select {
+	case <-spy.hit:
+		t.Fatal("a second signal ended a run that did not opt in")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestARequestCutByASignalIsStillCanceled: net/http returns the context's
+// cause for a request a cancelled context cut off, so the cause must answer
+// errors.Is(err, context.Canceled) or every "the caller stopped this" check in
+// the repo reads a signal as a server failure.
+func TestARequestCutByASignalIsStillCanceled(t *testing.T) {
+	survive(t)
+	hung := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(hung)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		errc <- err
+	}()
+	<-hung
+	send(t, syscall.SIGTERM)
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the request's error %v does not match context.Canceled", err)
+		}
+		if !strings.Contains(err.Error(), "interrupted by SIGTERM") {
+			t.Errorf("the request's error %q does not name the signal", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request was not cut off")
+	}
+}

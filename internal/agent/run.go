@@ -2,10 +2,15 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/midagedev/toktape/internal/tape"
 )
+
+// interruptedPrefix opens the Error of an episode the run's context cut off
+// (a signal): it is no result, so a run drops it and counts it as not run.
+const interruptedPrefix = "interrupted: "
 
 // RunOptions is a suite run: which tasks, how many trials of each, and which
 // fixture seed generates them.
@@ -97,6 +102,14 @@ func (c *Config) RunBudgeted(ctx context.Context, o RunOptions) (*RunResult, err
 			return res, err
 		}
 		rec := c.RunEpisode(ctx, inst, it.trial, len(res.Records))
+		if err := ctx.Err(); err != nil && rec.Outcome == tape.OutcomeEnv && strings.HasPrefix(rec.Error, interruptedPrefix) {
+			// The interrupt cut this episode off in the middle. Kept, it would
+			// read in the tape as the sandbox or the server failing, and the
+			// run would hold one episode that never finished (evalsig,
+			// 2026-12-06). It is left out like the episodes after it.
+			skipFrom(i)
+			return res, err
+		}
 		res.Records = append(res.Records, rec)
 		if o.Progress != nil {
 			o.Progress(rec)

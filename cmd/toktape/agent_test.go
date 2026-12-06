@@ -39,6 +39,7 @@ var wantExitCodes = map[int]string{
 	3: "streams",
 	4: "unavailable",
 	5: "publish",
+	6: "interrupted",
 }
 
 var helpExitLine = regexp.MustCompile(`^\s{2}(\d)\s{2}([a-z]+)`)
@@ -353,7 +354,12 @@ func TestHelpStaysScannable(t *testing.T) {
 	// 126 before this raise (checked first). The flag is how a first-time user
 	// finds the image mode at all; its detail (the prompts-file "images" key)
 	// is in docs/commands.md, so the screen pays one line.
-	const maxLines = 127
+	// 2026-12-06 (evalsig): exit code 6, interrupted, is one line of the Exit
+	// codes block and made it 128, which failed 127 before this raise (run
+	// first). A wrapper branches on that number, so it belongs on this screen;
+	// the rest (the partial tape, the one stop line) is in `help eval` and
+	// `help agents`.
+	const maxLines = 128
 	if n := strings.Count(usageText, "\n"); n > maxLines {
 		t.Errorf("--help is %d lines, over the %d-line budget; move detail into a help topic", n, maxLines)
 	}
@@ -491,7 +497,7 @@ func TestEveryExitConstIsNamed(t *testing.T) {
 	for name, code := range map[string]int{
 		"exitOK": exitOK, "exitUsage": exitUsage, "exitUnreachable": exitUnreachable,
 		"exitStreams": exitStreams, "exitUnavailable": exitUnavailable,
-		"exitPublish": exitPublish,
+		"exitPublish": exitPublish, "exitInterrupted": exitInterrupted,
 	} {
 		named[name] = true
 		if exitCodeNames[code] == "" {

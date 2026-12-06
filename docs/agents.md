@@ -98,6 +98,8 @@ Branch on the **exit code**, never on the message text:
 | 2 | unreachable | no server answered, or one never finished loading |
 | 3 | streams | the server answered and every stream failed |
 | 4 | unavailable | this machine lacks something the output needs (ffmpeg) |
+| 5 | publish | nothing was published: the service refused or was not reached, or the first-publish question was answered no |
+| 6 | interrupted | SIGINT or SIGTERM stopped the run; `toktape eval` keeps the items it finished in a tape whose `warnings` say it is partial |
 
 With `-o json` or `-o jsonl`, stdout carries exactly one JSON object whether the run
 succeeded or failed, so there is one parse path and not two. A failure

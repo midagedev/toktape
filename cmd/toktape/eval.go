@@ -9,6 +9,7 @@ import (
 
 	"github.com/midagedev/toktape/internal/card"
 	"github.com/midagedev/toktape/internal/eval"
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -39,6 +40,12 @@ Usage:
 
   --paired runs McNemar's exact test per suite on the items both tapes
   answered. The two tapes must have asked the same items, or it refuses.
+
+  SIGINT or SIGTERM stops the run: no new request goes out, the request in
+  flight is cancelled, and the tape is written with the items finished, its
+  warnings reading "stopped after N of M items: interrupted by SIGTERM". One
+  line names the signal, the items and the file, and the exit code is 6
+  (interrupted). A second signal exits at once and writes nothing.
 
   The code suite runs model-written code. It runs in a container (docker or
   podman; the image needs python3 and numpy, see --sandbox-image) with no
@@ -208,7 +215,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	tp, err := evalRun(ctx, opts)
 	var stopped *eval.Stopped
 	if err != nil && !(errors.As(err, &stopped) && tp != nil) {
-		return evalFailure(c, err, *url != "")
+		return evalFailure(ctx, c, err, *url != "")
 	}
 	path := filepath.Join(*outDir, tp.Summary.ID+tape.Ext)
 	// Only the tape is written: the ledger and the token card refuse an eval
@@ -218,17 +225,19 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	}
 	fmt.Fprintf(c.stdout, "\n%s\n  tape  %s\n", card.Text(&tp.Summary), tildePath(path))
 	if stopped != nil {
-		code := exitStreams
 		if errors.Is(stopped.Cause, context.Canceled) {
-			code = exitUsage
+			// One line: the signal, the items finished, the file. The tape's
+			// warnings carry the same Stopped, so a reader of the file alone
+			// cannot take it for a full run.
+			return c.failf(exitInterrupted, "toktape eval: %s after %d of %d items; partial tape %s", stopped.Reason, stopped.Done, stopped.Total, tildePath(path))
 		}
-		return c.fail(failure{code: code, msg: "toktape eval: " + stopped.Error(), hint: "the tape holds the items answered so far; rerun to ask them all"})
+		return c.fail(failure{code: exitStreams, msg: "toktape eval: " + stopped.Error(), hint: "the tape holds the items answered so far; rerun to ask them all"})
 	}
 	return exitOK
 }
 
 // evalFailure is the one place an eval error becomes an exit code.
-func evalFailure(c *cli, err error, urlGiven bool) int {
+func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 	var notOff *eval.ThinkingNotOffError
 	var mismatch *eval.DataMismatchError
 	var level *eval.ThinkingLevelError
@@ -237,7 +246,7 @@ func evalFailure(c *cli, err error, urlGiven bool) int {
 		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
 			hint: "--thinking default sends no switch and needs no listing; --thinking off sends the off switches"})
 	case errors.Is(err, context.Canceled):
-		return c.failf(exitUsage, "toktape eval: interrupted before an item was answered")
+		return c.failf(exitInterrupted, "toktape eval: %s before an item was answered; no tape written", interrupt.Reason(ctx))
 	case errors.Is(err, recorder.ErrUnreachable):
 		hint := "name the server with --url http://host:port"
 		if urlGiven {

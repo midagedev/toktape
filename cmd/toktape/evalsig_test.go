@@ -1,0 +1,250 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/midagedev/toktape/internal/eval"
+	"github.com/midagedev/toktape/internal/interrupt"
+	"github.com/midagedev/toktape/internal/tape"
+)
+
+// A signal stops an eval run and keeps what it finished (evalsig,
+// 2026-12-06). Before it, the owner of the exit code said "usage" and the
+// kogen and agent smokes had no handler at all. These tests send the process a
+// real SIGTERM through runMain, the function main is, so they cover the
+// handler, the verb and the exit code together.
+
+// evalData12 is a prepared data directory of twelve KMMLU items, all "A".
+func evalData12(t *testing.T) string {
+	t.Helper()
+	var rows strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&rows, `{"id": "kmmlu/x/%d", "subject": "x", "question": "q%d", "options": ["w", "x", "y", "z"], "answer": "A"}`+"\n", i, i)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kmmlu.jsonl"), []byte(rows.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// survivingSignals keeps the test binary alive when the handler under test is
+// missing, so a broken handler fails an assertion instead of ending the run.
+func survivingSignals(t *testing.T) {
+	t.Helper()
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, os.Interrupt, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(guard) })
+}
+
+// signalServer answers the first k chat requests with the right letter. The
+// k+1st (once: a run that went on past it is answered at once) sends this process SIGTERM and then hangs until its client goes away,
+// which is the item in flight when the run is stopped. cancelled is true once
+// that client is gone; asked counts every chat request that arrived.
+func signalServer(t *testing.T, k int32) (srv *httptest.Server, asked *atomic.Int32, cancelled *atomic.Bool) {
+	t.Helper()
+	asked, cancelled = new(atomic.Int32), new(atomic.Bool)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, bothProps) })
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"stub.gguf"}]}`) })
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if n := asked.Add(1); n <= k || n > k+1 {
+			st, body := letter("A")
+			w.WriteHeader(st)
+			fmt.Fprint(w, body)
+			return
+		}
+		// The request body is read to its end first: a Go server notices a
+		// client that went away only after it has read the whole body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-r.Context().Done():
+			cancelled.Store(true)
+		case <-time.After(5 * time.Second):
+			// the run did not cancel its request: answer it, so a missing
+			// handler shows as a run that went on, not as a hang
+			st, body := letter("A")
+			w.WriteHeader(st)
+			fmt.Fprint(w, body)
+		}
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, asked, cancelled
+}
+
+func TestEvalSignalKeepsTheFinishedItems(t *testing.T) {
+	hermetic(t)
+	survivingSignals(t)
+	const k = 3
+	srv, asked, cancelled := signalServer(t, k)
+	out := t.TempDir()
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(&stdout, &stderr, []string{"eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", evalData12(t), "--out", out})
+
+	if code != 6 { // the number is the contract (wantExitCodes), not the constant
+		t.Fatalf("exit %d, want 6 (interrupted)\nstderr:\n%s", code, stderr.String())
+	}
+	tp, path := firstTape(t, out)
+	if len(tp.Evals) != k {
+		t.Fatalf("the tape holds %d items, want exactly the %d finished", len(tp.Evals), k)
+	}
+	for i, r := range tp.Evals {
+		if r.Index != i || r.Error != "" || !r.Scores[""] {
+			t.Errorf("item %d: index %d, error %q, scores %v", i, r.Index, r.Error, r.Scores)
+		}
+	}
+	if row := tp.Summary.Eval.Suites[0]; row.N != k || row.Correct != k || row.Errors != 0 {
+		t.Errorf("row %+v", row)
+	}
+	// the marker, in the file itself: a reader of the tape alone sees a partial run
+	marker := "stopped after 3 of 12 items: interrupted by SIGTERM"
+	if !hasWarning(tp, marker) {
+		t.Errorf("the tape's warnings %q lack %q", tp.Summary.Warnings, marker)
+	}
+	if !strings.Contains(stdout.String(), marker) {
+		t.Errorf("the card lacks the marker:\n%s", stdout.String())
+	}
+	// the one line: signal, items, file
+	var lines []string
+	for _, l := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(l, "toktape eval:") {
+			lines = append(lines, l)
+		}
+	}
+	want := "toktape eval: interrupted by SIGTERM after 3 of 12 items; partial tape "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.HasSuffix(lines[0], filepath.Base(path)) {
+		t.Errorf("the stop line(s) %q, want one starting %q and ending in the tape's name", lines, want)
+	}
+	// no new request after the signal, and the one in flight was cancelled
+	if got := asked.Load(); got != k+1 {
+		t.Errorf("%d chat requests reached the server, want %d (the finished items and the one in flight)", got, k+1)
+	}
+	if !cancelled.Load() {
+		t.Error("the request in flight was not cancelled")
+	}
+}
+
+func TestEvalSignalBeforeAnyAnswerWritesNoTape(t *testing.T) {
+	hermetic(t)
+	survivingSignals(t)
+	srv, asked, _ := signalServer(t, 0)
+	out := t.TempDir()
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(&stdout, &stderr, []string{"eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", evalData12(t), "--out", out})
+
+	if code != exitInterrupted {
+		t.Fatalf("exit %d, want %d\nstderr:\n%s", code, exitInterrupted, stderr.String())
+	}
+	if paths, _ := filepath.Glob(filepath.Join(out, "*"+tape.Ext)); len(paths) != 0 {
+		t.Errorf("a run with no finished item wrote %v", paths)
+	}
+	if want := "toktape eval: interrupted by SIGTERM before an item was answered; no tape written"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+	}
+	if asked.Load() != 1 {
+		t.Errorf("%d chat requests, want the one in flight", asked.Load())
+	}
+}
+
+// TestEvalSecondSignalExitsAtOnce: a run that does not stop on the first signal
+// is ended by the second, with the interrupted code and without a word more.
+// evalRun is a fake that holds on after the first signal, as a stuck run would.
+func TestEvalSecondSignalExitsAtOnce(t *testing.T) {
+	survivingSignals(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	firstSeen := make(chan struct{})
+	prevRun := evalRun
+	evalRun = func(ctx context.Context, opts eval.Options) (*tape.Tape, error) {
+		close(entered)
+		<-ctx.Done()
+		close(firstSeen)
+		<-release
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { evalRun = prevRun })
+	exited := make(chan int, 2)
+	prevExit := interrupt.Exit
+	interrupt.Exit = func(code int) { exited <- code }
+	t.Cleanup(func() { interrupt.Exit = prevExit })
+
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runMain(&stdout, &stderr, []string{"eval", "--url", "http://127.0.0.1:1", "--suite", "kmmlu", "--data-dir", evalData(t), "--out", t.TempDir()})
+	}()
+	waitFor(t, entered, "the run to start")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, firstSeen, "the first signal to reach the run")
+	select {
+	case code := <-exited:
+		t.Fatalf("the first signal ended the process with %d", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-exited:
+		if code != exitInterrupted {
+			t.Errorf("the second signal exits %d, want %d", code, exitInterrupted)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second signal did not end the process")
+	}
+	close(release)
+	<-done
+	if !strings.Contains(stderr.String(), "second signal (SIGTERM): exiting at once") {
+		t.Errorf("stderr:\n%s", stderr.String())
+	}
+}
+
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func hasWarning(tp *tape.Tape, want string) bool {
+	for _, w := range tp.Summary.Warnings {
+		if w == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestOnlyTheEvalVerbExitsOnASecondSignal: the terminal UIs restore the screen
+// on their own way out, so an exit in the middle of it is for eval alone.
+func TestOnlyTheEvalVerbExitsOnASecondSignal(t *testing.T) {
+	for verb, want := range map[string]bool{"eval": true, "record": false, "chat": false, "play": false, "check": false} {
+		if got := secondSignalExits[verb]; got != want {
+			t.Errorf("secondSignalExits[%q] = %v, want %v", verb, got, want)
+		}
+	}
+}

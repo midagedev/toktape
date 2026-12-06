@@ -10,25 +10,41 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"time"
 
 	"github.com/midagedev/toktape/internal/agent"
 	"github.com/midagedev/toktape/internal/eval"
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
 func main() {
-	if err := run(); err != nil {
+	// SIGINT and SIGTERM stop the asking and keep the finished episodes
+	// (evalsig, 2026-12-06); a second signal exits at once.
+	ctx, stop := interrupt.Watch(context.Background(), os.Stderr, true)
+	err := run(ctx)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "agentsmoke:", err)
+		var st stoppedError
+		if errors.As(err, &st) || errors.Is(err, context.Canceled) {
+			os.Exit(interrupt.ExitCode)
+		}
 		os.Exit(1)
 	}
 }
 
-func run() error {
+// stoppedError is a run a signal ended after some episodes finished; its
+// message is the one line naming the signal, the episodes and the file.
+type stoppedError struct{ msg string }
+
+func (e stoppedError) Error() string { return e.msg }
+
+func run(ctx context.Context) error {
 	var (
 		baseURL   = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
 		model     = flag.String("model", "", "the model name to send")
@@ -75,9 +91,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
 	// The thinking mode is settled before any sandbox or episode: a level the
 	// server does not list is refused by name here.
 	var th agent.Thinking
@@ -134,6 +147,9 @@ func run() error {
 	}})
 	recs := res.Records
 	if len(recs) == 0 {
+		if cause := interrupt.Cause(ctx); cause != nil {
+			return stoppedError{cause.Error() + " before an episode finished; no tape written"}
+		}
 		if runErr != nil {
 			return runErr
 		}
@@ -158,6 +174,15 @@ func run() error {
 	fmt.Println()
 	agent.WriteReport(os.Stdout, recs, rows, meta)
 
+	// A signal left episodes unrun: the tape says so in its warnings and its
+	// note, and the run exits with the interrupted code, not as a failure.
+	// (A signal after the last episode changes nothing: the run is whole.)
+	var warnings []string
+	planned := len(tasks) * *trials
+	cause := interrupt.Cause(ctx)
+	if cause != nil && len(recs) < planned {
+		warnings = append(warnings, fmt.Sprintf("stopped after %d of %d episodes: %s", len(recs), planned, cause))
+	}
 	if *out != "" {
 		obs := agent.Observe(recs)
 		sum := &tape.EvalSummary{Suites: rows, Temperature: *temp, Seed: *seed, Thinking: th.Name(), MaxTokens: *maxTokens,
@@ -168,14 +193,24 @@ func run() error {
 		if n := len(res.Skipped); n > 0 {
 			note += fmt.Sprintf("; %d episodes not run (%v)", n, res.SkippedByFamily())
 		}
+		if len(warnings) > 0 {
+			note += "; " + warnings[0]
+		}
 		tp := &tape.Tape{Schema: tape.SchemaVersion, Evals: recs, Summary: tape.RunSummary{
 			ID: started.Format("20060102-150405") + "-agent", StartedAt: started, FinishedAt: time.Now(), Concurrency: 1,
-			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum, Note: note,
+			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum, Note: note, Warnings: warnings,
 		}}
 		if err := tape.Write(*out, tp); err != nil {
 			return err
 		}
 		fmt.Println("tape:", *out)
+	}
+	if len(warnings) > 0 {
+		file := *out
+		if file == "" {
+			file = "none (no --out)"
+		}
+		return stoppedError{fmt.Sprintf("%s after %d of %d episodes; partial tape %s", cause, len(recs), planned, file)}
 	}
 	return runErr
 }
