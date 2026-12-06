@@ -50,6 +50,9 @@ var systemOneClient = &http.Client{Transport: func() *http.Transport {
 //
 // Latency is answered - sent and nothing else; a caller's idle time between
 // requests never enters it.
+//
+// A request ctx cut short returns CancelledStream's error, the one spelling of
+// a cancel (IsCancelled says so); any other failure keeps its own words.
 func PostSystemOne(ctx context.Context, baseURL string, body []byte) (resp []byte, sent, answered time.Time, err error) {
 	base := NormalizeBaseURL(baseURL)
 	if base == "" {
@@ -64,12 +67,18 @@ func PostSystemOne(ctx context.Context, baseURL string, body []byte) (resp []byt
 	sent = time.Now()
 	r, err := systemOneClient.Do(req)
 	if err != nil {
+		if ClientCancelled(ctx, err) {
+			return nil, sent, time.Time{}, CancelledStream(ctx, 0, err)
+		}
 		return nil, sent, time.Time{}, fmt.Errorf("server: POST %s: %w", SystemOnePath, err)
 	}
 	defer r.Body.Close()
 	resp, err = io.ReadAll(io.LimitReader(r.Body, 8<<20))
 	answered = time.Now()
 	if err != nil {
+		if ClientCancelled(ctx, err) {
+			return resp, sent, time.Time{}, CancelledStream(ctx, 0, err)
+		}
 		return resp, sent, time.Time{}, fmt.Errorf("server: POST %s: read body: %w", SystemOnePath, err)
 	}
 	if r.StatusCode < 200 || r.StatusCode >= 300 {

@@ -250,10 +250,10 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, hooks StreamHook
 	sentAt := time.Now()
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
-		if isClientCancel(err) {
+		if ClientCancelled(ctx, err) {
 			// Cancelled before the server answered: the same sentence as a
 			// cancel in the middle of the answer, with no tokens to count.
-			return nil, ServerTimings{}, cancelledStream(0, err)
+			return nil, ServerTimings{}, CancelledStream(ctx, 0, err)
 		}
 		return nil, ServerTimings{}, fmt.Errorf("server: POST %s: %w", path, err)
 	}
@@ -379,10 +379,42 @@ const CancelledPrefix = "server: the stream was cancelled"
 func IsCancelled(msg string) bool { return strings.HasPrefix(msg, CancelledPrefix) }
 
 // isClientCancel says whether a transport error is the client ending the
-// request: its context cancelled, or its deadline passed. The one test both
-// sites of cancelledStream use.
+// request: its context cancelled, or its deadline passed. The test of the
+// read that was cut in the middle of an answer (midStreamReadError); a request
+// that has its context in hand asks ClientCancelled.
 func isClientCancel(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// ClientCancelled says whether err, the failure of a request made under ctx, is
+// the client ending it (recgap4, 2026-12-06): ctx is done — whatever the
+// transport said as the connection went down under it, which is not always
+// "context canceled" (a reset or a closed connection can win the race against
+// the context's own error) — or err is itself a cancel. A deadline that passed
+// while ctx is still live is not one: it is the transport's, or an
+// http.Client.Timeout, and a failure of the request's own.
+//
+// It is the one test every request in this repository that can be stopped asks
+// before it spells its failure: Stream's POST, PostSystemOne, and check's
+// requests. Spelled as a cancel (CancelledStream), the Error opens
+// CancelledPrefix, and the recorder keeps what a failure has to say by that
+// prefix alone.
+func ClientCancelled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled)
+}
+
+// CancelledStream is the one error a client-side cancel of a request made under
+// ctx becomes, for the callers outside this package (the POST of Stream and
+// PostSystemOne use it too). tokens is how many the stream had delivered; 0 for
+// a request that has no tokens or got none. When err is not itself a
+// cancel — the transport's own words for a connection the cancel took down —
+// ctx's error is joined to it, so errors.Is(err, context.Canceled) holds for
+// the callers that read the cancel off the error rather than off the text.
+func CancelledStream(ctx context.Context, tokens int, err error) error {
+	if cause := ctx.Err(); cause != nil && !isClientCancel(err) {
+		err = fmt.Errorf("%w: %w", cause, err)
+	}
+	return cancelledStream(tokens, err)
 }
 
 // cancelledStream is the one error a client-side cancel becomes, wherever in

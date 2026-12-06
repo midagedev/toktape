@@ -324,8 +324,12 @@ func RecordDecision(ctx context.Context, opts DecisionOptions) (*tape.Tape, erro
 	)
 	do := func(c suiteCase, repeat int, phase string, lane int) {
 		rec := sendDecision(ctx, base, t0, c, repeat, phase, lane)
-		if ctx.Err() != nil && rec.Error != "" {
-			return // cut by the user, not answered and not failed
+		// Cut by the user is the cancel's own spelling, not the stop alone
+		// (recgap4, 2026-12-06): a request that failed by itself a moment
+		// before the signal — a refusal, a body that does not fit — is a
+		// failure, kept, and the run is judged on it.
+		if ctx.Err() != nil && server.IsCancelled(rec.Error) {
+			return // not answered and not failed
 		}
 		mu.Lock()
 		recs = append(recs, rec)

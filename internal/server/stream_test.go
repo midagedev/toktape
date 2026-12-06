@@ -406,3 +406,107 @@ func TestEveryClientCancelCarriesTheCancelledPrefix(t *testing.T) {
 		}
 	}
 }
+
+// roundTripFunc is a transport written as a function: the test decides what
+// the connection says and when the context ends.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A POST the cancel cut is a cancel whatever the transport called it (recgap4,
+// 2026-12-06). Go's transport does not always answer a cancelled context with
+// "context canceled": a connection reset, or a close of the socket under the
+// request, can win the race, and the POST then failed with words that carried
+// neither Canceled nor DeadlineExceeded. It was classed a failure, and a run
+// the user had stopped read as a stream that failed on its own. With ctx done
+// at that point the Error opens CancelledPrefix and the cause stays readable
+// (errors.Is Canceled, and the transport's own error).
+//
+// The rows that are not cancels are the other half of the rule: the same
+// transport error with ctx still live is a failure of the POST, and so is a
+// deadline that passed while ctx was live (an http.Client.Timeout), which is
+// the transport's and no one's cancel.
+//
+// FAIL-first: with the POST's test back to isClientCancel(err) the first row
+// is "server: POST /v1/chat/completions: ...", without the prefix.
+func TestPostCutByATransportErrorUnderACancelledContextIsACancel(t *testing.T) {
+	reset := errors.New("read tcp 127.0.0.1:50000->127.0.0.1:8080: use of closed network connection")
+	for _, tc := range []struct {
+		name      string
+		cancelled bool // ctx is cancelled inside the transport, before it fails
+		err       error
+		cancel    bool
+	}{
+		{"closed connection under a cancelled ctx", true, reset, true},
+		{"context canceled under a cancelled ctx", true, context.Canceled, true},
+		{"closed connection, ctx live", false, reset, false},
+		{"deadline in the transport, ctx live", false, context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				if tc.cancelled {
+					cancel()
+				}
+				return nil, tc.err
+			})}
+			c := New("http://stub.invalid", WithHTTPClient(hc))
+			recs, err := RunConcurrent(ctx, c, []StreamRequest{{}}, nil)
+			if err == nil || len(recs) != 1 {
+				t.Fatalf("err = %v with %d records; want one failed stream", err, len(recs))
+			}
+			msg := recs[0].Error
+			if got := IsCancelled(msg); got != tc.cancel {
+				t.Fatalf("IsCancelled(%q) = %v, want %v", msg, got, tc.cancel)
+			}
+			if !errors.Is(err, tc.err) {
+				t.Errorf("the transport's own error is lost in the wrap: %v", err)
+			}
+			if tc.cancel {
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("a cancel whose transport error was not Canceled lost the cause: %v", err)
+				}
+				if !strings.HasPrefix(msg, CancelledPrefix+" before a token arrived: ") {
+					t.Errorf("record Error = %q, want it to open %q", msg, CancelledPrefix+" before a token arrived: ")
+				}
+			} else if !strings.HasPrefix(msg, "server: POST "+ChatPath+": ") {
+				t.Errorf("a failure of the POST's own = %q, want it to open %q", msg, "server: POST "+ChatPath+": ")
+			}
+		})
+	}
+}
+
+// A server that refuses the stream is a failure with its status, never a cancel
+// (recgap4, 2026-12-06): this is the path `toktape`'s exit 3 relies on (the
+// server answered and every stream failed), and the prefix is what the
+// recorder reads to tell a stop's cancel from a failure, so a refusal that
+// began to carry it would turn a failed run into an interrupted one. The
+// refusal is also what a stop that comes a moment later must not turn into a
+// cancel: the context is cancelled once the 500 is in hand.
+//
+// FAIL-first: with the non-2xx return wrapped by cancelledStream the error
+// opens CancelledPrefix and both checks fail.
+func TestStreamRefusalIsNotACancelAndCarriesItsStatus(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "stub: every stream refused", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	rec, _, err := New(srv.URL).Stream(ctx, StreamRequest{}, StreamHooks{})
+	cancel() // the stop arrives after the refusal
+	if err == nil || rec != nil {
+		t.Fatalf("Stream = %v, %v; want a refusal and no record", rec, err)
+	}
+	if IsCancelled(err.Error()) {
+		t.Errorf("IsCancelled(%q) = true: a refusal is not a cancel the client made", err)
+	}
+	if !strings.Contains(err.Error(), "500 Internal Server Error") || !strings.Contains(err.Error(), "stub: every stream refused") {
+		t.Errorf("err = %q, want the status and the server's words", err)
+	}
+	recs, rerr := RunConcurrent(context.Background(), New(srv.URL), []StreamRequest{{}}, nil)
+	if rerr == nil || len(recs) != 1 || IsCancelled(recs[0].Error) || !strings.Contains(recs[0].Error, "500") {
+		t.Errorf("RunConcurrent: err %v, records %+v; want one failed stream with the status and no cancel prefix", rerr, recs)
+	}
+}

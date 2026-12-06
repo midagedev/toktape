@@ -35,6 +35,9 @@ type fakeDecision struct {
 	// props, when set, replaces the /props body the fake serves — an
 	// ik_llama.cpp-shaped one names neither an engine nor a build.
 	props string
+	// onRefuse, when set, runs just before a FAIL500 request is answered with
+	// its 500: the moment a test's stop arrives while that failure is under way.
+	onRefuse func()
 
 	mu      sync.Mutex
 	bodies  [][]byte
@@ -68,6 +71,9 @@ func (f *fakeDecision) serve(t *testing.T) *httptest.Server {
 		time.Sleep(f.delay)
 		switch {
 		case bytes.Contains(body, []byte("FAIL500")):
+			if f.onRefuse != nil {
+				f.onRefuse()
+			}
 			http.Error(w, `{"error":"boom"}`, 500)
 			return
 		case bytes.Contains(body, []byte("BADSCHEMA")):

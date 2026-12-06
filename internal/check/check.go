@@ -139,8 +139,11 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 			break
 		}
 		rec := send(ctx, hc, base+ChatPath, startedAt, set.Cases[i], model)
-		if ctx.Err() != nil && rec.Error != "" {
-			break // cut by the user: not answered, and not failed
+		// Cut by the user is the cancel's own spelling, not the stop alone
+		// (recgap4, 2026-12-06): a case that failed by itself a moment before
+		// the signal is a failure, kept, and the run is judged on it.
+		if ctx.Err() != nil && server.IsCancelled(rec.Error) {
+			break // not answered, and not failed
 		}
 		rec.Index = i
 		recs = append(recs, rec)
@@ -267,14 +270,14 @@ func send(ctx context.Context, hc *http.Client, url string, t0 time.Time, c *Cas
 	rec.SentAt = sent.Sub(t0)
 	resp, err := hc.Do(req)
 	if err != nil {
-		rec.Error = err.Error()
+		rec.Error = failure(ctx, err)
 		return rec
 	}
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	resp.Body.Close()
 	rec.Elapsed = time.Since(sent)
 	if rerr != nil {
-		rec.Error = rerr.Error()
+		rec.Error = failure(ctx, rerr)
 		return rec
 	}
 	// The body received rides on the record whatever the status said. One
@@ -299,6 +302,17 @@ func send(ctx context.Context, hc *http.Client, url string, t0 time.Time, c *Cas
 		rec.Pass = rec.Pass && a.Pass
 	}
 	return rec
+}
+
+// failure is the text a request's transport failure leaves in a record: the
+// one spelling of a cancel (server.CancelledStream) when ctx ended the request,
+// and the error's own words when it failed on its own. Run reads the spelling
+// to tell a case the stop cut from one that failed.
+func failure(ctx context.Context, err error) string {
+	if server.ClientCancelled(ctx, err) {
+		return server.CancelledStream(ctx, 0, err).Error()
+	}
+	return err.Error()
 }
 
 // runID is <yyyymmdd>-<hhmmss>-<model slug>, the recorder's run id.

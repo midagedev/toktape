@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -303,5 +304,77 @@ func TestFillIdentityBuildInfoNamesLlamaServer(t *testing.T) {
 	fillIdentity(&bloomery, []byte(`{"engine":"bloomery","build":"1.2"}`))
 	if bloomery.Kind != "bloomery" {
 		t.Fatalf("kind = %q, want bloomery", bloomery.Kind)
+	}
+}
+
+// PostSystemOne spells a cancel the way Stream does and a failure with its own
+// words (recgap4, 2026-12-06): the decision recorder tells a request the stop
+// cut from one that failed by IsCancelled, so a cancel that kept Go's wording
+// ("Post ...: context canceled") would be kept as a failure, and a refusal that
+// took the prefix would be dropped as a cut.
+//
+// FAIL-first: with the two cancel branches of PostSystemOne removed the cut
+// rows are "server: POST /v1/systemone: ..." and IsCancelled is false.
+func TestPostSystemOneSpellsACancelAndAFailureApart(t *testing.T) {
+	hold := make(chan struct{})
+	// a Go server sees a gone client only after the body is read
+	wait := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-hold:
+		}
+	}
+	slow := httptest.NewServer(http.HandlerFunc(wait))
+	t.Cleanup(slow.Close)
+	// the headers arrive and the body is cut by the cancel
+	partial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("{"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-hold:
+		}
+	}))
+	t.Cleanup(partial.Close)
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "stub: refused", http.StatusInternalServerError)
+	}))
+	t.Cleanup(refusing.Close)
+	t.Cleanup(func() { close(hold) }) // registered last, so it runs before the servers close
+
+	for _, tc := range []struct {
+		name   string
+		url    string
+		cutBy  bool // the context is cancelled while the request is in flight
+		cancel bool
+	}{
+		{"cut before the server answered", slow.URL, true, true},
+		{"cut with the body half read", partial.URL, true, true},
+		{"refused with a 500", refusing.URL, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cutBy {
+				time.AfterFunc(150*time.Millisecond, cancel)
+			}
+			_, _, _, err := PostSystemOne(ctx, tc.url, []byte(`{}`))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := IsCancelled(err.Error()); got != tc.cancel {
+				t.Errorf("IsCancelled(%q) = %v, want %v", err, got, tc.cancel)
+			}
+			if tc.cancel && !errors.Is(err, context.Canceled) {
+				t.Errorf("the cancel lost its cause: %v", err)
+			}
+			if !tc.cancel && !strings.Contains(err.Error(), "500") {
+				t.Errorf("a refusal without its status: %v", err)
+			}
+		})
 	}
 }
