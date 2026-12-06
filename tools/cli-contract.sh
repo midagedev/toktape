@@ -7,16 +7,19 @@
 # gaps (a failure that printed nothing on stdout under -o json, exit codes
 # documented nowhere), so it is a tool rather than a transcript.
 #
-# It reaches no server: the unreachable and streams rows point at a port
-# nothing listens on and at a stub served from this script.
+# It reaches no server: the unreachable and publish rows point at a port that
+# was bound, read and closed (and refused a connection to prove it), and the
+# streams rows at a stub served from this script.
+#
+# It is a gate (recgap4, 2026-12-06): every row names the exit code the table
+# in `toktape --help` gives its outcome, and the script exits non-zero when a
+# row returns another, or when a row that asked for -o json and failed carries
+# no error object named for that code (the TTP-71 hole). The summary line says
+# how many rows were checked.
 #
 # Usage:
 #   tools/cli-contract.sh                # builds a fresh binary into a tmpdir
 #   TOKTAPE=/path/to/toktape tools/cli-contract.sh
-#
-# Read it as: anything under "exit" that is not in `toktape --help`'s exit-code
-# table, or any row whose json-code is "-" while -o json was asked for, is a
-# hole in the contract.
 set -uo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -42,15 +45,68 @@ fi
 runs="$work/runs"
 mkdir -p "$runs"
 
-# A port with nothing behind it. Port 1 is never a llama-server.
-dead="http://127.0.0.1:1"
+# A port with nothing behind it, proven: bind a listener on port 0, take the
+# port it got, close it, and connect to it. Only a refused connection counts, so
+# a port something else grabbed in between is not used.
+closed_port() {
+	python3 - <<'PY'
+import socket, sys
+for _ in range(20):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    c = socket.socket()
+    c.settimeout(2)
+    try:
+        c.connect(("127.0.0.1", port))
+    except ConnectionRefusedError:
+        print(port)
+        sys.exit(0)
+    except OSError:
+        pass
+    finally:
+        c.close()
+sys.exit(1)
+PY
+}
+dead_port=$(closed_port) || {
+	echo "cli-contract: no closed port to point the dead-server rows at" >&2
+	exit 1
+}
+dead="http://127.0.0.1:$dead_port"
 
-printf '%-62s %5s %-13s %s\n' INVOCATION EXIT JSON-CODE STDOUT
-printf '%-62s %5s %-13s %s\n' "$(printf '%.0s-' {1..62})" ----- ------------- ------
+# The exit table, by code: the name an -o json error object carries as "code".
+names=(ok usage unreachable streams unavailable publish interrupted)
+rows=0
+bad=0
+mismatch() {
+	echo "cli-contract: MISMATCH: $1: $2" >&2
+	bad=$((bad + 1))
+}
 
+printf '%-62s %5s %4s %-13s %s\n' INVOCATION EXIT WANT JSON-CODE STDOUT
+printf '%-62s %5s %4s %-13s %s\n' "$(printf '%.0s-' {1..62})" ----- ---- ------------- ------
+
+# emit prints one row and checks it: the exit code against the table's, and,
+# when -o json was asked and the run failed, the error object's code against the
+# name that exit code has.
+#   emit LABEL RC WANT_RC JSON_CODE WANTS_JSON SHAPE
+emit() {
+	local label=$1 rc=$2 want=$3 code=$4 wants_json=$5 shape=$6
+	rows=$((rows + 1))
+	printf '%-62s %5d %4d %-13s %s\n' "$label" "$rc" "$want" "${code:-?}" "$shape"
+	if [[ $rc != "$want" ]]; then
+		mismatch "$label" "exit $rc, the table says $want (${names[$want]:-?})"
+	elif [[ $wants_json == yes && $rc != 0 && $code != "${names[$rc]:-?}" ]]; then
+		mismatch "$label" "exit $rc asked for -o json and the error object's code is '${code:-?}', want '${names[$rc]:-?}'"
+	fi
+}
+
+# row LABEL WANT_RC ARGS...: run the binary and emit the result.
 row() {
-	local label=$1
-	shift
+	local label=$1 want=$2
+	shift 2
 	local out rc code shape wants_json=no
 	local prev=
 	for a in "$@"; do
@@ -76,21 +132,21 @@ print(o.get("error",{}).get("code","-") if isinstance(o,dict) else "not-object")
 		code="-"
 		shape="(empty)"
 	fi
-	printf '%-62s %5d %-13s %s\n' "$label" "$rc" "${code:-?}" "$shape"
+	emit "$label" "$rc" "$want" "$code" "$wants_json" "$shape"
 }
 
-row "version"                         version
-row "help agents"                     help agents
-row "help nosuchtopic -o json"         help nosuchtopic -o json
-row "<unknown verb> -o json"           frobnicate -o json
-row "--nosuchflag -o json"             --nosuchflag -o json
-row "--wait 0 --url <dead> -o json"    --url "$dead" --wait 0 --out "$runs" -o json
-row "--endpoint bogus -o json"         --endpoint bogus -o json
-row "--think-budget -1 -o json"        --think-budget -1 -o json
-row "--ram-gbs 0 -o json"              --ram-gbs 0 -o json
-row "card <missing> -o json"           card "$work/nope.tape" -o json
-row "log --tsv -o json"                log --out "$runs" --tsv -o json
-row "render <missing>"                render "$work/nope.tape"
+row "version"                         0 version
+row "help agents"                     0 help agents
+row "help nosuchtopic -o json"         1 help nosuchtopic -o json
+row "<unknown verb> -o json"           1 frobnicate -o json
+row "--nosuchflag -o json"             1 --nosuchflag -o json
+row "--wait 0 --url <dead> -o json"    2 --url "$dead" --wait 0 --out "$runs" -o json
+row "--endpoint bogus -o json"         1 --endpoint bogus -o json
+row "--think-budget -1 -o json"        1 --think-budget -1 -o json
+row "--ram-gbs 0 -o json"              1 --ram-gbs 0 -o json
+row "card <missing> -o json"           1 card "$work/nope.tape" -o json
+row "log --tsv -o json"                1 log --out "$runs" --tsv -o json
+row "render <missing>"                1 render "$work/nope.tape"
 
 # exits 3, 4 and 5 (recgap3, 2026-12-06): each needs a condition the rows above
 # cannot make, so each gets it here. A llama-server stub stands in for the
@@ -155,7 +211,7 @@ ok="http://127.0.0.1:$(cat "$work/ok.port")"
 broken="http://127.0.0.1:$(cat "$work/broken.port")"
 
 # 3 streams: the server answered /props and every stream it was sent was refused.
-HOME="$work/home" row "--url <stub: every stream refused> -o json" --url "$broken" --n-predict 8 --out "$work/broken-runs" -o json
+HOME="$work/home" row "--url <stub: every stream refused> -o json" 3 --url "$broken" --n-predict 8 --out "$work/broken-runs" -o json
 
 # One good run for the next two rows to use.
 HOME="$work/home" "$TOKTAPE" --url "$ok" --n-predict 8 --out "$work/ok-runs" >/dev/null 2>"$work/ok.err"
@@ -173,11 +229,11 @@ cat >"$work/no-ffmpeg" <<WRAP_SH
 PATH=/var/empty exec "$TOKTAPE" "\$@"
 WRAP_SH
 chmod +x "$work/no-ffmpeg"
-TOKTAPE="$work/no-ffmpeg" HOME="$work/home" row "render <tape> --mp4, ffmpeg not on PATH" render "$tape" --mp4 "$work/x.mp4"
+TOKTAPE="$work/no-ffmpeg" HOME="$work/home" row "render <tape> --mp4, ffmpeg not on PATH" 4 render "$tape" --mp4 "$work/x.mp4"
 
 # 5 publish: the tape is fine and the service it goes to does not answer. --yes
 # answers the first-publish warning, --url names a port nothing listens on.
-HOME="$work/home" row "publish <tape> --url <dead> --yes -o json" publish "$tape" --url "$dead" --yes -o json
+HOME="$work/home" row "publish <tape> --url <dead> --yes -o json" 5 publish "$tape" --url "$dead" --yes -o json
 
 # exit 6 needs a run in flight when the signal arrives: a stub that takes the
 # connection and never answers, and a SIGTERM to the binary once it is
@@ -207,7 +263,7 @@ rc=$?
 kill "$stub" 2>/dev/null
 wait "$stub" 2>/dev/null
 code=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("error",{}).get("code","-"))' "$work/sig.out" 2>/dev/null)
-printf '%-62s %5d %-13s %s\n' "SIGTERM while waiting on a server -o json" "$rc" "${code:-?}" "$(head -c 40 "$work/sig.out" | tr '\n' ' ')"
+emit "SIGTERM while waiting on a server -o json" "$rc" 6 "$code" yes "$(head -c 40 "$work/sig.out" | tr '\n' ' ')"
 
 # exit 6 from a broken pipe (recgap2, 2026-12-06): an ssh with no pty that drops
 # leaves the run's stdout and stderr with no reader, and the next progress line
@@ -284,7 +340,11 @@ print(rc, "tape-kept" if glob.glob(os.path.join(out, "*.toktape")) else "no-tape
 PY
 )
 read -r pipe_rc pipe_tape <<<"$pipe"
-printf '%-62s %5d %-13s %s\n' "stdout+stderr reader closes mid-run" "${pipe_rc:--1}" "n/a" "(closed; ${pipe_tape:-?})"
+emit "stdout+stderr reader closes mid-run" "${pipe_rc:--1}" 6 "n/a" no "(closed; ${pipe_tape:-?})"
+[[ ${pipe_tape:-} == tape-kept ]] || mismatch "stdout+stderr reader closes mid-run" "the run kept '${pipe_tape:-?}', want the tape of the streams it had"
+
+echo
+echo "contract: $rows rows checked, $bad mismatched"
 
 cat <<'EOF'
 
@@ -292,7 +352,9 @@ Reading it
   exit 0 ok · 1 usage · 2 unreachable · 3 streams · 4 unavailable
        · 5 publish · 6 interrupted
   A non-zero row whose json-code is "-" asked for JSON and got none: that is
-  the TTP-71 bug. A row whose json-code is "not-json" is worse.
+  the TTP-71 bug. A row whose json-code is "not-json" is worse. WANT is the
+  code the table gives the row's outcome; a row that differs, or an -o json
+  failure whose code is not its exit code's name, makes the script exit 1.
   exit 3 (streams) is a server that answers /props and refuses every stream,
   exit 4 (unavailable) a render --mp4 on a machine with no ffmpeg on PATH, and
   exit 5 (publish) an upload to a service that does not answer: each has its
@@ -306,3 +368,4 @@ Reading it
   pty that dropped): cmd/toktape/recpipe_test.go has its twins, and a row that
   shows a negative exit there means the broken pipe killed the process.
 EOF
+[[ $bad -eq 0 ]]
