@@ -13,16 +13,32 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
-	"os/signal"
-	"syscall"
+
+	"github.com/midagedev/toktape/internal/interrupt"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	os.Exit(runMain(os.Stdout, os.Stderr, os.Args[1:]))
+}
+
+// secondSignalExits are the verbs that write their result only when the run
+// ends: a second SIGINT or SIGTERM ends them at once (evalsig, 2026-12-06).
+// The terminal UIs are not here: they restore the screen on their own way
+// out, and an exit in the middle of that would leave it in the alternate
+// screen.
+var secondSignalExits = map[string]bool{"eval": true}
+
+// runMain is main with its streams and arguments given: the one place the
+// process's signals become the run's context, so a test can send itself a
+// real signal and watch what Run does with it.
+func runMain(stdout, stderr io.Writer, args []string) int {
+	verb, _ := splitVerb(args)
+	ctx, stop := interrupt.Watch(context.Background(), stderr, secondSignalExits[verb])
 	defer stop()
-	os.Exit(Run(ctx, os.Stdout, os.Stderr, os.Args[1:]))
+	return Run(ctx, stdout, stderr, args)
 }

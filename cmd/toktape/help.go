@@ -28,8 +28,11 @@ func agentsTopic() string {
 	return `toktape for scripts and coding agents
 
 The contract
-  Every invocation ends in one of five exit codes, listed in ` + "`toktape --help`" + `.
-  Branch on the code, never on the message; the messages are for people.
+  Every invocation ends in one of a fixed set of exit codes, 0 to 6, listed in
+  ` + "`toktape --help`" + `. Branch on the code, never on the message; the messages are
+  for people. 6 (interrupted) is a run you stopped with SIGINT or SIGTERM: an
+  eval run keeps the items it finished in a tape whose warnings say it is
+  partial, and prints one line naming the signal, the items and the file.
   With -o json (or -o jsonl), stdout carries exactly one JSON object either
   way, so there is one parse path and not two.
 
@@ -187,9 +190,9 @@ The ledger formats
    "error":{"code":"unreachable","exit":2,"message":"toktape: ...",
             "hint":"..."}}
 
-  "code" is one of: usage, unreachable, streams, unavailable. It is the name
-  of "exit", so a reader needs only one of the two. "hint" is absent when
-  there is nothing useful to say.
+  "code" is one of: usage, unreachable, streams, unavailable, publish,
+  interrupted. It is the name of "exit", so a reader needs only one of the
+  two. "hint" is absent when there is nothing useful to say.
 
 Unknown is never guessed
   A figure toktape did not observe is "" or 0 in the JSON and prints as "?" on

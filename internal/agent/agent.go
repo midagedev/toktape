@@ -343,7 +343,7 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		if err != nil {
 			switch {
 			case ctx.Err() != nil:
-				st.envErr = "interrupted: " + ctx.Err().Error()
+				st.envErr = interruptedPrefix + ctx.Err().Error()
 			case ectx.Err() != nil:
 				st.capped = true // the wall cap, in the middle of a request
 			default:

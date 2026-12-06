@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/midagedev/toktape/internal/eval"
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/kogen"
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -78,6 +79,7 @@ func main() {
 	}
 	cfg := config{base: *base, model: *model, maxTokens: *maxTokens, timeout: *timeout, set: set, items: items}
 	var tp *tape.Tape
+	ctx := context.Background()
 	if *rescore != "" {
 		old, err := tape.Read(*rescore)
 		if err != nil {
@@ -88,7 +90,20 @@ func main() {
 		if *maxTokens < 1 {
 			fail(2, errors.New("--max-tokens must be at least 1"))
 		}
-		tp = run(context.Background(), &http.Client{}, cfg, os.Stdout)
+		// A signal stops the asking and keeps the finished items (evalsig,
+		// 2026-12-06): before it, the tape was written only when every item
+		// was done, so a TERM threw away every graded item.
+		var stop func()
+		ctx, stop = interrupt.Watch(ctx, os.Stderr, true)
+		defer stop()
+		tp = run(ctx, &http.Client{}, cfg, os.Stdout)
+	}
+	cut := interrupt.Reason(ctx)
+	// A signal after the last item changes nothing: the run is whole.
+	interrupted := ctx.Err() != nil && len(tp.Evals) < len(cfg.items)
+	if interrupted && len(tp.Evals) == 0 {
+		fmt.Fprintf(os.Stderr, "kogensmoke: %s before an item was answered; no tape written\n", cut)
+		os.Exit(interrupt.ExitCode)
 	}
 	path := *out
 	if path == "" && *rescore == "" {
@@ -99,6 +114,15 @@ func main() {
 			fail(1, err)
 		}
 		fmt.Fprintln(os.Stdout, "tape:", path)
+	}
+	if interrupted {
+		// One line: the signal, the items finished, the file.
+		file := path
+		if file == "" {
+			file = "none (no --out)"
+		}
+		fmt.Fprintf(os.Stderr, "kogensmoke: %s after %d of %d items; partial tape %s\n", cut, len(tp.Evals), len(cfg.items), file)
+		os.Exit(interrupt.ExitCode)
 	}
 	if tp.Summary.Eval.Suites[0].Errors > 0 {
 		os.Exit(3) // some item got no answer: the rates above are over fewer items
@@ -138,16 +162,25 @@ func selectItems(all []kogen.Item, sel string) ([]kogen.Item, error) {
 	return out, nil
 }
 
-// run asks every selected item once and returns the tape.
+// run asks every selected item once and returns the tape. A ctx that ends
+// stops the asking: the item in flight is cancelled and is no record (it is
+// no answer and no error), and the tape holds the items finished before it,
+// its warnings saying how many of how many.
 func run(ctx context.Context, client *http.Client, cfg config, w io.Writer) *tape.Tape {
 	url := strings.TrimRight(cfg.base, "/") + "/v1/chat/completions"
 	started := time.Now()
 	recs := make([]tape.EvalRecord, 0, len(cfg.items))
 	for i, it := range cfg.items {
+		if ctx.Err() != nil {
+			break
+		}
 		body := eval.RequestBody(cfg.model, it.Prompt, cfg.maxTokens)
 		rec := tape.EvalRecord{Index: i, Suite: suite, ItemID: it.ID, Family: it.Family, Request: body, SentAt: time.Since(started)}
 		rep, err := ask(ctx, client, url, body, cfg.timeout, cfg.sleep, func(s string) { fmt.Fprintf(w, "%-9s %s\n", it.ID, s) })
 		rec.Elapsed = time.Since(started) - rec.SentAt
+		if err != nil && ctx.Err() != nil {
+			break
+		}
 		if err != nil {
 			rec.Error = err.Error()
 			fmt.Fprintf(w, "%-9s %-6s ERROR  %s\n", it.ID, it.Family, rec.Error)
@@ -162,6 +195,10 @@ func run(ctx context.Context, client *http.Client, cfg config, w io.Writer) *tap
 	}
 	sum := summarize(recs, cfg.set)
 	printSummary(w, sum, recs)
+	var warnings []string
+	if ctx.Err() != nil && len(recs) < len(cfg.items) {
+		warnings = append(warnings, fmt.Sprintf("stopped after %d of %d items: %s", len(recs), len(cfg.items), interrupt.Reason(ctx)))
+	}
 	slug := cfg.model
 	if slug == "" {
 		slug = "kogen"
@@ -176,6 +213,7 @@ func run(ctx context.Context, client *http.Client, cfg config, w io.Writer) *tap
 			Concurrency: 1,
 			Mode:        tape.ModeEval,
 			Eval:        sum,
+			Warnings:    warnings,
 		},
 		Evals: recs,
 	}

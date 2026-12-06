@@ -1,0 +1,117 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/midagedev/toktape/internal/interrupt"
+	"github.com/midagedev/toktape/internal/kogen"
+	"github.com/midagedev/toktape/internal/tape"
+)
+
+// TestMain lets the test binary stand in for the command: the signal test
+// below runs it as a child process and signals that, because the exit path
+// (tape, line, code) is main's own.
+func TestMain(m *testing.M) {
+	if os.Getenv("KOGENSMOKE_AS_MAIN") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestSIGTERMKeepsTheFinishedItems (evalsig, 2026-12-06): a run stopped by
+// SIGTERM after k items wrote nothing before, and every graded item was lost.
+// Now the tape holds exactly the k finished items, says it is partial, one
+// line names the signal, the items and the file, and the exit code is 6.
+func TestSIGTERMKeepsTheFinishedItems(t *testing.T) {
+	const k = 4
+	n := len(kogen.Items())
+	var proc atomic.Pointer[os.Process]
+	var asked atomic.Int32
+	var cancelled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // a Go server sees a gone client only after the body is read
+		switch i := asked.Add(1); {
+		case i <= k:
+			_, _ = w.Write(chat("봄이 왔습니다. 꽃이 핍니다. 새가 웁니다.", "stop"))
+		case i == k+1:
+			// the item in flight: signal the child, then hang until it goes away
+			if err := proc.Load().Signal(syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+			select {
+			case <-r.Context().Done():
+				cancelled.Store(true)
+			case <-time.After(5 * time.Second):
+			}
+		default:
+			_, _ = w.Write(chat("봄이 왔습니다.", "stop"))
+		}
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "k"+tape.Ext)
+	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path)
+	cmd.Env = append(os.Environ(), "KOGENSMOKE_AS_MAIN=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	proc.Store(cmd.Process)
+	kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
+	err := cmd.Wait()
+	kill.Stop()
+
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != interrupt.ExitCode || ee.ExitCode() != 6 {
+		t.Fatalf("the child ended with %v, want exit 6\nstderr:\n%s", err, stderr.String())
+	}
+	tp, err := tape.Read(path)
+	if err != nil {
+		t.Fatalf("no tape after the signal: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if len(tp.Evals) != k {
+		t.Fatalf("the tape holds %d items, want exactly the %d finished", len(tp.Evals), k)
+	}
+	for i, r := range tp.Evals {
+		if r.Index != i || r.Error != "" {
+			t.Errorf("item %d: index %d, error %q", i, r.Index, r.Error)
+		}
+	}
+	marker := fmt.Sprintf("stopped after %d of %d items: interrupted by SIGTERM", k, n)
+	if len(tp.Summary.Warnings) != 1 || tp.Summary.Warnings[0] != marker {
+		t.Errorf("warnings %q, want [%q]", tp.Summary.Warnings, marker)
+	}
+	var lines []string
+	for _, l := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(l, "kogensmoke:") {
+			lines = append(lines, l)
+		}
+	}
+	want := fmt.Sprintf("kogensmoke: interrupted by SIGTERM after %d of %d items; partial tape %s", k, n, path)
+	if len(lines) != 1 || lines[0] != want {
+		t.Errorf("the stop line(s) %q, want one: %q", lines, want)
+	}
+	if got := asked.Load(); got != k+1 {
+		t.Errorf("%d requests reached the server, want %d (the finished and the one in flight)", got, k+1)
+	}
+	if !cancelled.Load() {
+		t.Error("the request in flight was not cancelled")
+	}
+}

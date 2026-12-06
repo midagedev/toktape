@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/midagedev/toktape/internal/card"
+	"github.com/midagedev/toktape/internal/interrupt"
 )
 
 // Exit codes. They are part of the CLI contract: a wrapper script branches on
@@ -34,6 +35,12 @@ const (
 	// not answer" and "no llama-server answered" are different problems with
 	// different fixes, and a wrapper script has to tell them apart.
 	exitPublish = 5
+	// exitInterrupted: SIGINT or SIGTERM stopped a run (evalsig, 2026-12-06).
+	// An eval run that had finished items wrote them as a partial tape first;
+	// one stopped before its first answer wrote nothing. It is separate from
+	// every failure above because nothing was wrong: the caller stopped the
+	// run, and a wrapper must tell a stopped run from a broken one.
+	exitInterrupted = interrupt.ExitCode
 )
 
 const usageText = `toktape — the black-box tape for local LLM serving
@@ -159,6 +166,7 @@ Exit codes:
   4  unavailable  this machine lacks something the output needs (ffmpeg)
   5  publish      nothing was published: the service refused or was not
                   reached, or the first-publish question was answered no
+  6  interrupted  a signal stopped the run; eval keeps the items it finished
 
 With -o json or -o jsonl every outcome is one JSON object on stdout: the run
 summary on success, {"error":{"code":...}} on failure, code being the name

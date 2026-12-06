@@ -65,6 +65,7 @@ var exitCodeNames = map[int]string{
 	exitStreams:     "streams",
 	exitUnavailable: "unavailable",
 	exitPublish:     "publish",
+	exitInterrupted: "interrupted",
 }
 
 // errorReport is the JSON object a failed invocation prints under -o json or

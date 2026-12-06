@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/midagedev/toktape/internal/gpu"
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/kogen"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/server"
@@ -404,7 +405,7 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 	done, correct, consecutive, capHits, noAnswer := 0, 0, 0, 0, 0
 	for k := 0; k < n; k++ {
 		if ctx.Err() != nil {
-			return &Stopped{Reason: "interrupted", Done: len(r.recs), Total: total, Cause: ctx.Err()}
+			return &Stopped{Reason: interrupt.Reason(ctx), Done: len(r.recs), Total: total, Cause: ctx.Err()}
 		}
 		if r.opts.Budget > 0 && time.Since(r.t0) >= r.opts.Budget {
 			r.budgetCut = true
@@ -422,7 +423,7 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 		}
 		if err != nil && !isItemError(err) {
 			// ctx ended in the middle of the item: it is not an answer.
-			return &Stopped{Reason: "interrupted", Done: len(r.recs), Total: total, Cause: err}
+			return &Stopped{Reason: interrupt.Reason(ctx), Done: len(r.recs), Total: total, Cause: err}
 		}
 		rec.Index = len(r.recs)
 		rec.Suite = d.Suite
