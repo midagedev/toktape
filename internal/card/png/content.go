@@ -885,6 +885,11 @@ func (c *content) buildMemory(s *tape.RunSummary) {
 		// observed, so the ordinary card keeps its pill count.
 		c.pills = append(c.pills, p)
 	}
+	if p, ok := interruptedPill(s); ok {
+		// recgap, 2026-12-06: the PNG's form of the text card's run_interrupted
+		// caveat. Last, so the ordinary card keeps its pills and their order.
+		c.pills = append(c.pills, p)
+	}
 }
 
 // trailingPartsLine builds a measured line whose fallbacks drop whole
@@ -988,6 +993,26 @@ func limitPill(s *tape.RunSummary) (pill, bool) {
 	}
 	return pill{
 		text: clause,
+		col:  colWarn,
+		bg:   alpha(colDim, 0x2b),
+	}, true
+}
+
+// interruptedPill says the run was stopped before it ended (recgap,
+// 2026-12-06): the tape holds what had arrived when a signal or a broken
+// stdout ended the recording, and an image of it must not pass for a whole run.
+// The text card says so in its run_interrupted caveat; the PNG has no caveat
+// band, so the pill is where it can. The question is card.Interrupted's, the
+// one the caveat asks, so the two renderers cannot disagree about which tapes
+// are partial. The word is the exit status's own ("interrupted", exit 6) and
+// the caveat's code without its prefix. Warn, like the endings pill beside it:
+// the tokens are real, and what a stop costs is where the run ended.
+func interruptedPill(s *tape.RunSummary) (pill, bool) {
+	if !card.Interrupted(s) {
+		return pill{}, false
+	}
+	return pill{
+		text: "interrupted",
 		col:  colWarn,
 		bg:   alpha(colDim, 0x2b),
 	}, true

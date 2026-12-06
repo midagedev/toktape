@@ -220,6 +220,12 @@ func caveatCases() []caveatCase {
 		mutate: func(s *tape.RunSummary) { s.Warnings = []string{"the -ot rule was dropped"} },
 		onCard: "the -ot rule was dropped",
 	}, {
+		// recgap, 2026-12-06: the recorder's stop marker, verbatim, under its
+		// own code instead of recorded.
+		code:   CodeRunInterrupted,
+		mutate: func(s *tape.RunSummary) { s.Warnings = []string{stoppedMarker} },
+		onCard: stoppedMarker,
+	}, {
 		code:   CodeMachineContended,
 		mutate: func(s *tape.RunSummary) { s.Contention.Contended = true },
 		onCard: "contended: yes",
@@ -789,14 +795,28 @@ func TestStreamsNotConcurrentRanksDirectlyUnderStreamsFailed(t *testing.T) {
 	// tokens_uncounted — the two-clocks family's count side completed; the
 	// re-pin below shifts thinking_ignored and everything under it by one,
 	// order unchanged among themselves.
+	//
+	// run_interrupted entered at rank 16 (recgap, 2026-12-06), directly above
+	// recorded: the stop marker it lifts out of the recorded warnings keeps
+	// that warning's neighbourhood, in the run group after the figure caveats a
+	// stop brings with it. Derivation: the insert point is the index of
+	// recorded in the old list (16), so recorded and the four codes under it
+	// move 16..20 to 17..21 and nothing above 16 moves; the order among the
+	// shifted codes is the old one.
+	// FAIL-first: with run_interrupted at the end of the list, this test and
+	// TestStopMarkerRanksAboveRecorded report its rank.
 	want := []string{
 		CodeStreamsFailed, CodeStreamsNotConcurrent, CodeRaggedAggregate, CodePlacementContradicted,
 		CodeBandwidthOverCeiling, CodeAnswerCut, CodeShortGeneration,
 		CodeShortStream, CodeColdCache, CodeShortPromptForPrefill, CodeCachedPrefill, CodeClientDisagrees,
 		CodeClientTimed, CodeTokensUncounted, CodeTokensUnseen,
 		CodeThinkingIgnored,
+		CodeRunInterrupted,
 		CodeRecorded, CodeMachineContended, CodeConditionsChanged, CodeRunCutByClock,
 		CodeNoProcView,
+	}
+	if len(caveatRank) != len(want) {
+		t.Errorf("caveatRank has %d codes, the pinned order %d", len(caveatRank), len(want))
 	}
 	for i, c := range want {
 		if caveatRank[c] != i {

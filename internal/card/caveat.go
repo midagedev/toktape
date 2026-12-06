@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/midagedev/toktape/internal/bandwidth"
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -30,7 +31,9 @@ import (
 //     caveat. The one exception is RunSummary.Warnings, the free text the
 //     recorder itself wrote; those are carried through under CodeRecorded so a
 //     reader can tell "the recorder observed this" from "the card worked this
-//     out", and their text is never rewritten.
+//     out", and their text is never rewritten. The stop marker is the one of
+//     them with a code of its own (CodeRunInterrupted), with its text carried
+//     the same way.
 //  2. One predicate per qualification. isSample and shortPrompt below are used
 //     by the row label, by the PNG's eyebrow AND by the code. Before this
 //     file, "is this a sample" was read off the recorder's stored verdict in
@@ -161,6 +164,15 @@ const (
 	// CodeRunCutByClock: the run's wall-clock budget ended the generation
 	// (TTP-76).
 	CodeRunCutByClock = "run_cut_by_clock"
+	// CodeRunInterrupted: the caller stopped the run — a signal, or a broken
+	// stdout — and the tape holds what had arrived (recgap, 2026-12-06).
+	// Severity run: the tokens are the server's own, but the run is shorter
+	// than the one that was asked for, and two cards compare only when they
+	// stopped at the same place. The text is the recorder's stop marker, word
+	// for word; it used to travel as one of the recorded warnings, where the
+	// card line counted it among them ("recorded ×2") and an agent reading
+	// `-o json` had no code to branch on.
+	CodeRunInterrupted = "run_interrupted"
 	// CodeNoProcView: no /proc reading of the server process, so the memory
 	// figures are absent rather than zero.
 	CodeNoProcView = "no_proc_view"
@@ -271,6 +283,17 @@ const (
 // does: a run that reasoned when it was told not to is still a measurement
 // of something, where here the card prints a count beside a timeline that
 // cannot produce it.
+//
+// run_interrupted sits directly above recorded (recgap, 2026-12-06): it is
+// the stop marker that used to be one of the recorded warnings, so it takes
+// that warning's place in the second group, ahead of the rest of what the
+// recorder wrote. Its severity is run, like the neighbours on either side: the
+// figures stay real readings, and what a stop costs is comparability. The
+// first group outranks it on purpose, since a stop usually brings its own
+// figure caveats (short_generation, short_stream) and those say what the
+// reader may not quote; the line names run_interrupted by code beside them.
+// The re-pin shifts recorded and every code under it by one, order among them
+// unchanged.
 var caveatRank = map[string]int{
 	CodeStreamsFailed:         0,
 	CodeStreamsNotConcurrent:  1,
@@ -288,11 +311,12 @@ var caveatRank = map[string]int{
 	CodeTokensUncounted:       13,
 	CodeTokensUnseen:          14,
 	CodeThinkingIgnored:       15,
-	CodeRecorded:              16,
-	CodeMachineContended:      17,
-	CodeConditionsChanged:     18,
-	CodeRunCutByClock:         19,
-	CodeNoProcView:            20,
+	CodeRunInterrupted:        16,
+	CodeRecorded:              17,
+	CodeMachineContended:      18,
+	CodeConditionsChanged:     19,
+	CodeRunCutByClock:         20,
+	CodeNoProcView:            21,
 }
 
 // MinPrefillPromptTokens is tape.MinPrefillPromptTokens, re-exported so this
@@ -937,7 +961,13 @@ func Caveats(s *tape.RunSummary) []Caveat {
 		}
 		// Verbatim: these are the recorder's own words about something it
 		// observed while it still could, and rewording them here would be the
-		// card claiming to have seen it.
+		// card claiming to have seen it. The stop marker is one of them, under
+		// its own code: the card line counts "recorded ×N" over what the
+		// recorder noticed, and a stopped run is not a thing it noticed.
+		if stopMarker(w) {
+			add(CodeRunInterrupted, SeverityRun, w)
+			continue
+		}
 		add(CodeRecorded, SeverityRun, w)
 	}
 	if s.Contention.Contended {
@@ -1028,6 +1058,44 @@ func runCutByClockText(s *tape.RunSummary) string {
 		"the clock cut this run at %s: the streams stopped where the clock was",
 		formatDuration(l.CutAt))
 }
+
+// stopMarker says whether a recorder warning is the marker of a run its caller
+// stopped (recgap, 2026-12-06): "stopped <what the tape holds>: <reason>",
+// where the reason is one interrupt.Reason wrote. The recorder writes it
+// (recorder.Interrupted.Marker), and so do toktape eval and the smokes ("stopped
+// after 3 of 12 items: interrupted by SIGTERM"), so the one test reads them
+// all.
+//
+// The reason is what decides, not the first words: toktape eval also stops on
+// its own ("stopped after 4 of 12 items: 5 errors in a row, the server is
+// unusable"), and that run was not interrupted by anyone, so it stays a
+// recorded warning. The cut is at the first ": ", which the detail before it
+// never contains, so an error text further along cannot pose as a reason.
+func stopMarker(w string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(w), "stopped after ")
+	if !ok {
+		return false
+	}
+	_, reason, ok := strings.Cut(rest, ": ")
+	return ok && interrupt.IsReason(reason)
+}
+
+// stopMarkers counts the warnings stopMarker takes.
+func stopMarkers(s *tape.RunSummary) int {
+	n := 0
+	for _, w := range s.Warnings {
+		if stopMarker(w) {
+			n++
+		}
+	}
+	return n
+}
+
+// Interrupted reports whether the tape says its caller stopped the run: the
+// predicate behind CodeRunInterrupted, exported so the PNG's pill asks the
+// question the caveat asks and the two cannot disagree about which tapes are
+// partial.
+func Interrupted(s *tape.RunSummary) bool { return stopMarkers(s) > 0 }
 
 // maxCaveatCodesListed is how many codes the caveat line names before it says
 // how many more there were. Six is the same idea as maxRoundsListed: the block

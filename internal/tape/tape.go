@@ -1441,14 +1441,27 @@ type PromptRecord struct {
 	ReasoningN     int            `json:"reasoning_n,omitempty"`     // reasoning tokens among the predicted ones
 	MaxTokens      int            `json:"max_tokens,omitempty"`      // the generation cap the request was sent with (n_predict / max_tokens); 0 = not recorded
 	FinishReason   string         `json:"finish_reason,omitempty"`
-	// Cut marks a stream the run's clock ended (TTP-76, 2026-09-14). No final
-	// chunk arrived for it, so FinishReason stays empty rather than carrying a
-	// word the server never said; a reader asks Cut first and FinishReason
-	// second. The timings on a cut stream are still the server's own up to the
-	// last chunk received — internal/server/sse.go documents that they ride
-	// every chunk under timings_per_token — so the rate is a measurement and
-	// not an estimate. What truncation costs is the late-run behaviour
-	// (thermal, cache growth), not the rate's validity.
+	// Cut marks a stream somebody other than the server ended: no final chunk
+	// arrived for it, so FinishReason stays empty rather than carrying a word
+	// the server never said; a reader asks Cut first and FinishReason second.
+	// The one writer is recorder.markCut, and it is called for three causes,
+	// which the field does not tell apart (LimitSummary.CutAt names the first;
+	// a stop is in RunSummary.Warnings as the card's run_interrupted):
+	//
+	//   - the run's clock (TTP-76, 2026-09-14): `--for` ended the streams that
+	//     were live at the cut, single-round (Record) and per round (rounds);
+	//   - a turn cancelled in chat (recorder.Session.Send): the person stopped
+	//     the answer, and the partial answer stays in the conversation;
+	//   - the caller's stop (recgap, 2026-12-06): a signal, a broken stdout or
+	//     stderr pipe, or the live screen closed ended a recording
+	//     (markStopped, over the streams that were open), so the tape is
+	//     partial and says so in its warnings.
+	//
+	// The timings on a cut stream are still the server's own up to the last
+	// chunk received — internal/server/sse.go documents that they ride every
+	// chunk under timings_per_token — so the rate is a measurement and not an
+	// estimate. What truncation costs is the late-run behaviour (thermal,
+	// cache growth), not the rate's validity.
 	Cut bool `json:"cut,omitempty"`
 	// Truncated is llama-server's own `truncated` field, recorded verbatim
 	// beside FinishReason (lead, 2026-09-19). It does NOT mean the prompt

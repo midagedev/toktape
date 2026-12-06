@@ -90,11 +90,17 @@ func (e *Interrupted) Marker() string {
 // streams it ended. A stream that arrived with tokens becomes a cut record
 // (markCut); one with none stays failed, because nothing of it exists to keep.
 // A stream the stop did not end — it finished earlier, failed on its own, or
-// carries the server's finish word — is left alone.
+// carries the server's finish word — is left alone. The last is kept whole
+// even when the cancel reached it between the finish chunk and "[DONE]"
+// (keepFinished): the stop cut only its trailer.
 func markStopped(recs []tape.RequestRecord, stopped []bool) int {
 	ended := 0
 	for i := range recs {
-		if i >= len(stopped) || !stopped[i] || recs[i].Prompt.Cut || recs[i].Prompt.FinishReason != "" {
+		if i >= len(stopped) || !stopped[i] || recs[i].Prompt.Cut {
+			continue
+		}
+		if recs[i].Prompt.FinishReason != "" {
+			keepFinished(&recs[i])
 			continue
 		}
 		ended++

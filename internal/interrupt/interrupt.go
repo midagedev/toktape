@@ -15,6 +15,13 @@
 // terminal is the thing that went away, and the restore it does on a normal
 // stop has nothing left to restore.
 //
+// A broken pipe is the same hangup without a terminal: an ssh session started
+// with no pty has pipes for stdout and stderr, and when it drops the kernel
+// sends no SIGHUP, the next progress line fails with EPIPE. A Go program dies
+// of SIGPIPE on that write, tape unwritten. WatchPipe turns the failed write
+// into a stop with the same cause shape (a *Signal naming SIGPIPE), for a run
+// that keeps its finished work.
+//
 // The exit code is part of the CLI contract: toktape --help names it
 // "interrupted", and the smokes use the same number.
 package interrupt
@@ -26,6 +33,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -56,6 +64,8 @@ func Name(sig os.Signal) string {
 		return "SIGTERM"
 	case syscall.SIGHUP:
 		return "SIGHUP"
+	case syscall.SIGPIPE:
+		return "SIGPIPE"
 	}
 	return sig.String()
 }
@@ -77,6 +87,15 @@ func Reason(ctx context.Context) string {
 		return s.Error()
 	}
 	return "interrupted"
+}
+
+// IsReason says whether a stop marker's reason is one Reason wrote: the
+// phrase of a run its caller stopped ("interrupted", "interrupted by
+// SIGTERM"), as against a run that stopped on its own account ("5 errors in a
+// row, the server is unusable"). The card reads a tape's warnings through it,
+// so the two spellings have one owner.
+func IsReason(s string) bool {
+	return s == "interrupted" || strings.HasPrefix(s, "interrupted by ")
 }
 
 // Exit ends the process on a second signal. A variable so a test can see it.
@@ -136,4 +155,53 @@ func Watch(parent context.Context, w io.Writer, o Options) (context.Context, fun
 			cancel(context.Canceled)
 		})
 	}
+}
+
+// WatchPipe returns a context cancelled, with a *Signal naming SIGPIPE as its
+// cause, the first time a write through a writer made by wrap fails with
+// EPIPE; the func that releases the handler (call it when the run is over);
+// and wrap itself.
+//
+// A write is the evidence, not the signal. os/signal documents that once a
+// program has called Notify for SIGPIPE the signal arrives for a broken write
+// on any file descriptor, so a socket the HTTP client wrote to after its
+// server closed it would stop a run that stdout and stderr have no part in.
+// Notify is called all the same, for the other half of the contract: without
+// it a write to fd 1 or 2 that hits a broken pipe ends the process on the
+// spot, and with it the write returns EPIPE for the wrapper to see. The
+// signals themselves are dropped: the channel holds one and the package never
+// reads it.
+//
+// A parent that started the process with SIGPIPE ignored gets the same stop
+// without a Notify: the runtime leaves such a process alone and the write
+// returns EPIPE.
+func WatchPipe(parent context.Context) (ctx context.Context, wrap func(io.Writer) io.Writer, release func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	ch := make(chan os.Signal, 1)
+	if !signal.Ignored(syscall.SIGPIPE) {
+		signal.Notify(ch, syscall.SIGPIPE)
+	}
+	wrap = func(w io.Writer) io.Writer { return &pipeWriter{w: w, cancel: cancel} }
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			signal.Stop(ch)
+			cancel(context.Canceled)
+		})
+	}
+	return ctx, wrap, release
+}
+
+// pipeWriter passes writes through and ends the run on the first EPIPE.
+type pipeWriter struct {
+	w      io.Writer
+	cancel context.CancelCauseFunc
+}
+
+func (p *pipeWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if errors.Is(err, syscall.EPIPE) {
+		p.cancel(&Signal{Sig: syscall.SIGPIPE})
+	}
+	return n, err
 }

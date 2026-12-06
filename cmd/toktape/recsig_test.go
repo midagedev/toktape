@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/midagedev/toktape/internal/card"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/tape"
@@ -39,10 +40,15 @@ import (
 // signal waits for its client to go away (gone counts those); one that is not
 // cancelled within 5 s is finished with a stop word, so a run with a missing
 // handler shows as a run that went on and not as a hang.
+//
+// With sig 0 it sends nothing and only closes delivered, for a test whose
+// client is another process and stops for its own reason (recgap, 2026-12-06:
+// the binary-level broken pipe test).
 type stopServer struct {
 	*httptest.Server
-	asked atomic.Int32 // generation requests that arrived
-	gone  atomic.Int32 // of them, how many saw their client leave
+	asked     atomic.Int32  // generation requests that arrived
+	gone      atomic.Int32  // of them, how many saw their client leave
+	delivered chan struct{} // closed once every stream has sent its k tokens
 }
 
 func llamaRoutes(mux *http.ServeMux) {
@@ -75,7 +81,7 @@ const stopWord = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\
 
 func newStopServer(t *testing.T, k int, sig syscall.Signal, streams int) *stopServer {
 	t.Helper()
-	s := &stopServer{}
+	s := &stopServer{delivered: make(chan struct{})}
 	var once sync.Once
 	var delivered atomic.Int32
 	mux := http.NewServeMux()
@@ -100,6 +106,10 @@ func newStopServer(t *testing.T, k int, sig syscall.Signal, streams int) *stopSe
 		if int(delivered.Add(1)) == streams {
 			time.Sleep(100 * time.Millisecond)
 			once.Do(func() {
+				close(s.delivered)
+				if sig == 0 {
+					return
+				}
 				if err := syscall.Kill(os.Getpid(), sig); err != nil {
 					t.Error(err)
 				}
@@ -171,11 +181,15 @@ func TestRecordSignalKeepsTheStreams(t *testing.T) {
 			if !hasWarning(tp, marker) {
 				t.Errorf("the tape's warnings %q lack %q", tp.Summary.Warnings, marker)
 			}
-			// the card is printed as for any run: the text card folds the
-			// recorder's warnings into "recorded ×N" and -o json carries them
-			// whole (TestRecordSignalUnderJSONPrintsOneObject)
+			// the card is printed as for any run, and its caveat line names the
+			// stop by its code, run_interrupted (recgap, 2026-12-06; it used to
+			// fold into "recorded ×N"); -o json carries the warnings whole
+			// (TestRecordSignalUnderJSONPrintsOneObject)
 			if !strings.Contains(stdout.String(), tp.Summary.ID[:15]) {
 				t.Errorf("no card on stdout:\n%s", stdout.String())
+			}
+			if !strings.Contains(stdout.String(), card.CodeRunInterrupted) || !card.Interrupted(&tp.Summary) {
+				t.Errorf("the card does not carry %s for a stopped run:\n%s", card.CodeRunInterrupted, stdout.String())
 			}
 			// the one line: signal, tokens, file
 			want := "toktape: " + tc.reason + " " + tc.detail + "; partial tape "
@@ -393,6 +407,9 @@ func TestRecordSignalInARoundKeepsTheRoundsSoFar(t *testing.T) {
 	if !hasWarning(tp, marker) {
 		t.Errorf("warnings %q lack %q", tp.Summary.Warnings, marker)
 	}
+	if !card.Interrupted(&tp.Summary) {
+		t.Errorf("the card does not read the rounds marker %q as a stop", marker)
+	}
 	if rounds.Load() != 2 {
 		t.Errorf("%d generation requests reached the server, want 2 (round 3 is never sent)", rounds.Load())
 	}
@@ -400,9 +417,10 @@ func TestRecordSignalInARoundKeepsTheRoundsSoFar(t *testing.T) {
 
 // The live screen restores the terminal first, then the run's result lands
 // behind it as for any run, and the exit is 6. The screen is bubbletea's, fed
-// from a pipe, and the signal is real: bubbletea handles SIGINT and SIGTERM
-// itself and the run's context ends too, so both orders of the two must end
-// in the same place.
+// from a pipe, and the signal is real: the screen takes no signal of its own
+// (tea.WithoutSignalHandler, internal/tui/run.go), so the run's context ends
+// from interrupt.Watch's handler alone and the screen closes on that. Both
+// signals must end in the same place.
 func TestRecordTUISignalRestoresTheScreenThenKeepsTheStreams(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
 		t.Run(interrupt.Name(sig), func(t *testing.T) {
@@ -461,30 +479,72 @@ func TestRecordTUISignalRestoresTheScreenThenKeepsTheStreams(t *testing.T) {
 	}
 }
 
+// terminalStandIn is a stdout isTTY reads as a terminal: /dev/null is a
+// character device, which is the whole of what isTTY asks (tty.go). A pipe is
+// the other kind.
+func terminalStandIn(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if !isTTY(f) {
+		t.Skip("this platform's null device is not a character device")
+	}
+	return f
+}
+
+func pipeStandIn(t *testing.T) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	return w
+}
+
 // SIGHUP is a stop for the verbs that keep their work and never hold the
-// screen, and for those alone.
+// screen, and for those alone. "Hold the screen" is decided from the mode that
+// runs (recgap, 2026-12-06): --tui with stdout on a pipe falls back to
+// progress lines (record.go), and a dropped ssh must stop that run with its
+// partial tape, not kill it.
 func TestHangupStopsOnlyThePlainVerbs(t *testing.T) {
 	for _, tc := range []struct {
-		verb string
-		args []string
-		want bool
+		verb   string
+		args   []string
+		tty    bool
+		hangup bool
 	}{
-		{"record", []string{"--url", "x"}, true},
-		{"record", []string{"--tui"}, false},
-		{"record", []string{"-tui"}, false},
-		{"record", []string{"--tui=true"}, false},
-		{"record", []string{"--tui=false"}, true},
-		{"record", []string{"--tui", "--tui=false"}, true},
-		{"record", []string{"--", "--tui"}, true},
-		{"record", []string{"record", "--tui"}, false},
-		{"eval", []string{"eval", "--suite", "kmmlu"}, true},
-		{"chat", []string{"chat"}, false},
-		{"play", []string{"play", "x.tape"}, false},
-		{"render", []string{"render", "x.tape"}, false},
-		{"decide", []string{"decide"}, false},
+		{"record", []string{"--url", "x"}, true, true},
+		{"record", []string{"--url", "x"}, false, true},
+		{"record", []string{"--tui"}, true, false},
+		{"record", []string{"-tui"}, true, false},
+		{"record", []string{"--tui=true"}, true, false},
+		{"record", []string{"--tui=false"}, true, true},
+		{"record", []string{"--tui", "--tui=false"}, true, true},
+		{"record", []string{"--", "--tui"}, true, true},
+		{"record", []string{"record", "--tui"}, true, false},
+		// --tui with stdout on a pipe runs plain, so it stops like a plain run
+		{"record", []string{"--tui"}, false, true},
+		{"record", []string{"record", "--tui", "--url", "x"}, false, true},
+		{"eval", []string{"eval", "--suite", "kmmlu"}, true, true},
+		{"eval", []string{"eval", "--suite", "kmmlu"}, false, true},
+		{"chat", []string{"chat"}, true, false},
+		{"chat", []string{"chat"}, false, false},
+		{"play", []string{"play", "x.tape"}, true, false},
+		{"render", []string{"render", "x.tape"}, false, false},
+		{"decide", []string{"decide"}, false, false},
+		{"check", []string{"check"}, false, false},
 	} {
-		if got := hangupStops(tc.verb, tc.args); got != tc.want {
-			t.Errorf("hangupStops(%q, %q) = %v, want %v", tc.verb, tc.args, got, tc.want)
+		stdout := pipeStandIn(t)
+		mode := "pipe"
+		if tc.tty {
+			stdout, mode = terminalStandIn(t), "terminal"
+		}
+		if got := hangupStops(tc.verb, tc.args, stdout); got != tc.hangup {
+			t.Errorf("hangupStops(%q, %q, %s) = %v, want %v", tc.verb, tc.args, mode, got, tc.hangup)
 		}
 	}
 }
@@ -510,6 +570,9 @@ func TestEvalHangupKeepsTheFinishedItems(t *testing.T) {
 	}
 	if marker := "stopped after 3 of 12 items: interrupted by SIGHUP"; !hasWarning(tp, marker) {
 		t.Errorf("the tape's warnings %q lack %q", tp.Summary.Warnings, marker)
+	}
+	if !card.Interrupted(&tp.Summary) {
+		t.Errorf("the card does not read the eval marker %q as a stop", tp.Summary.Warnings)
 	}
 	if got := asked.Load(); got != k+1 {
 		t.Errorf("%d chat requests reached the server, want %d", got, k+1)

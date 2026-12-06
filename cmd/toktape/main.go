@@ -28,27 +28,56 @@ func main() {
 	os.Exit(runMain(os.Stdout, os.Stderr, os.Args[1:]))
 }
 
-// secondSignalExits are the verbs that write their result only when the run
-// ends: a second SIGINT or SIGTERM ends them at once (evalsig, 2026-12-06).
-// The terminal UIs are not here: they restore the screen on their own way
-// out, and an exit in the middle of that would leave it in the alternate
-// screen.
-var secondSignalExits = map[string]bool{"eval": true}
-
-// hangupStops says whether SIGHUP — a dropped ssh — is a stop for this
-// invocation (recsig, 2026-12-06): the verbs that keep their finished work
-// when stopped and never hold the screen. eval and a recording are those; a
-// recording under --tui is not, because the screen owns the terminal that just
-// went away and its own restore has nothing left to do. chat and play are
-// screens always. Every other verb keeps the default, which ends the process.
-func hangupStops(verb string, args []string) bool {
+// secondSignalExits says whether a second SIGINT or SIGTERM ends this
+// invocation at once (evalsig, 2026-12-06; plain record added by recgap,
+// 2026-12-06): the verbs that write their result only when the run ends, and
+// whose write is safe to cut — a tape is written to a temporary file and
+// renamed (tape.Write), so an exit in the middle leaves no half tape. eval and
+// a recording that runs plain are those. The terminal UIs are not: they
+// restore the screen on their own way out, and an exit in the middle of that
+// would leave it in the alternate screen. The mode is the one that will run
+// (recordRunsPlain), not the one the arguments ask for.
+func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 	switch verb {
 	case "eval":
 		return true
 	case "record":
-		return !tuiAsked(args)
+		return recordRunsPlain(args, stdout)
 	}
 	return false
+}
+
+// hangupStops says whether SIGHUP — a dropped ssh — is a stop for this
+// invocation (recsig, 2026-12-06): the verbs that keep their finished work
+// when stopped and never hold the screen. eval and a recording are those; a
+// recording whose live screen runs is not, because the screen owns the
+// terminal that just went away and its own restore has nothing left to do.
+// chat and play are screens always. Every other verb keeps the default, which
+// ends the process.
+//
+// The same verbs stop on a broken stdout or stderr pipe (recgap, 2026-12-06):
+// an ssh session with no pty drops as EPIPE on the next write, not as SIGHUP,
+// and a verb that keeps its work for one keeps it for the other. A verb that
+// is not one of them keeps the default, so `toktape ls | head` still ends the
+// way a pipeline expects.
+func hangupStops(verb string, args []string, stdout io.Writer) bool {
+	switch verb {
+	case "eval":
+		return true
+	case "record":
+		return recordRunsPlain(args, stdout)
+	}
+	return false
+}
+
+// recordRunsPlain says whether a record invocation runs without the live
+// screen, from what record.go will do and not from what the arguments ask:
+// the screen runs when --tui is on and stdout is a terminal, and --tui with
+// stdout on a pipe falls back to progress lines (recgap, 2026-12-06). Decided
+// from the arguments alone, that fallback run was a screen as far as SIGHUP was
+// concerned, and a dropped ssh killed it with no partial tape.
+func recordRunsPlain(args []string, stdout io.Writer) bool {
+	return !(tuiAsked(args) && isTTY(stdout))
 }
 
 // tuiAsked reads --tui off the raw arguments the way the flag package would:
@@ -81,10 +110,41 @@ func tuiAsked(args []string) bool {
 // real signal and watch what Run does with it.
 func runMain(stdout, stderr io.Writer, args []string) int {
 	verb, _ := splitVerb(args)
+	stops := hangupStops(verb, args, stdout)
 	ctx, stop := interrupt.Watch(context.Background(), stderr, interrupt.Options{
-		SecondExits: secondSignalExits[verb],
-		Hangup:      hangupStops(verb, args),
+		SecondExits: secondSignalExits(verb, args, stdout),
+		Hangup:      stops,
 	})
 	defer stop()
+	if stops {
+		var release func()
+		ctx, stdout, stderr, release = watchPipes(ctx, stdout, stderr)
+		defer release()
+	}
 	return Run(ctx, stdout, stderr, args)
+}
+
+// watchPipes makes a failed write to stdout or stderr a stop of the run
+// (recgap, 2026-12-06): the run's context ends with SIGPIPE as its cause, and
+// the recorder, eval and the card path keep what they have and exit 6 as for
+// any other stop. Only a stream that is a pipe, a socket or a file is
+// watched. A terminal cannot fail this way (its hangup is SIGHUP), and it
+// stays the *os.File that isTTY reads; a writer that is not a file (a test's
+// buffer) has no pipe to break.
+func watchPipes(ctx context.Context, stdout, stderr io.Writer) (context.Context, io.Writer, io.Writer, func()) {
+	watched := func(w io.Writer) bool {
+		f, ok := w.(*os.File)
+		return ok && !isTTY(f)
+	}
+	if !watched(stdout) && !watched(stderr) {
+		return ctx, stdout, stderr, func() {}
+	}
+	ctx, wrap, release := interrupt.WatchPipe(ctx)
+	if watched(stdout) {
+		stdout = wrap(stdout)
+	}
+	if watched(stderr) {
+		stderr = wrap(stderr)
+	}
+	return ctx, stdout, stderr, release
 }

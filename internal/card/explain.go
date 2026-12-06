@@ -95,7 +95,10 @@ func ExplainCaveats(s *tape.RunSummary) string {
 			t.PredictedN, t.TokensObserved, formatMs(t.TTFTMs))},
 		{CodeThinkingIgnored, fmt.Sprintf("thinking requested %q, %d of %d streams opened a thinking block",
 			s.Sampling.Thinking, s.Sampling.ThoughtAnyway, streamsSent(s))},
-		{CodeRecorded, fmt.Sprintf("%d recorded warning(s)", len(s.Warnings))},
+		// The stop marker is one of the tape's warnings and has its own row:
+		// the two counts add up to the warnings the tape carries.
+		{CodeRunInterrupted, fmt.Sprintf("%d of %d warning(s) are a stop marker", stopMarkers(s), len(s.Warnings))},
+		{CodeRecorded, fmt.Sprintf("%d recorded warning(s)", len(s.Warnings)-stopMarkers(s))},
 		{CodeMachineContended, fmt.Sprintf("contended %v, %d reason(s), loadavg1 %s",
 			s.Contention.Contended, len(s.Contention.Reasons), formatFloat1(s.Contention.LoadAvg1))},
 		{CodeConditionsChanged, explainConditions(s)},

@@ -1027,6 +1027,70 @@ func TestAnswerCutPillFitsTheCard(t *testing.T) {
 	}
 }
 
+// TestInterruptedPillMarksAStoppedRun: a recording its caller stopped carries
+// the stop marker in its warnings (recgap, 2026-12-06), and the PNG, which has
+// no caveat band, says so with a pill — the one card.Interrupted decides, so
+// the image and the run_interrupted caveat agree. It is absent for a run that
+// ended on its own and for an eval that stopped on its own account, and the
+// memory band still fits the content box beside the pills a stopped run can
+// also carry.
+func TestInterruptedPillMarksAStoppedRun(t *testing.T) {
+	const marker = "stopped after 8 tokens on 1 stream: interrupted by SIGTERM"
+	s := *card.Example()
+	if got, want := len(contentOf(t, &s).pills), 4; got != want {
+		t.Fatalf("a whole run has %d pills, want %d", got, want)
+	}
+	s.Warnings = []string{"stopped after 4 of 12 items: 5 errors in a row, the server is unusable (last: EOF)"}
+	if got, want := len(contentOf(t, &s).pills), 4; got != want {
+		t.Errorf("a stop on the run's own account has %d pills, want %d", got, want)
+	}
+
+	s.Warnings = []string{marker}
+	pills := contentOf(t, &s).pills
+	if len(pills) != 5 || pills[4].text != "interrupted" {
+		var texts []string
+		for _, p := range pills {
+			texts = append(texts, p.text)
+		}
+		t.Fatalf("pills %v, want the four of a whole run and \"interrupted\" last", texts)
+	}
+
+	// The row a stopped run can plausibly carry: it also thought to its cap
+	// (answer cut), six pills. Nothing leaves the content box, and the
+	// placement summary, which takes what the pills leave, does not run into
+	// them. Seven pills or more already crowd the row without this pill (a run
+	// that hit the token cap on some streams and had its conditions move),
+	// and no test here pretends otherwise.
+	s.Timings.PredictedN, s.Timings.ReasoningN = 128, 128
+	cv, err := renderCanvas(&s)
+	if err != nil {
+		t.Fatalf("renderCanvas: %v", err)
+	}
+	var sawPill bool
+	pillLeft := contentR
+	for _, m := range cv.marks {
+		if m.Kind == "pill" && m.Text == "interrupted" {
+			sawPill = true
+		}
+		if m.Kind == "pill" && m.Rect.Min.X < pillLeft {
+			pillLeft = m.Rect.Min.X
+		}
+		if m.Kind != "text" || m.Text == "" {
+			continue
+		}
+		if m.Rect.Min.X < contentL || m.Rect.Max.X > contentR {
+			t.Errorf("%s (%q) spans x=%d..%d, outside the content box (%d..%d)",
+				m.ID, m.Text, m.Rect.Min.X, m.Rect.Max.X, contentL, contentR)
+		}
+	}
+	if !sawPill {
+		t.Error("the rendered card has no interrupted pill")
+	}
+	if sum, ok := cv.markByID("memory.sum"); !ok || sum.Rect.Max.X > pillLeft {
+		t.Errorf("the placement summary (%v) runs into the pill row, which starts at x=%d", sum.Rect, pillLeft)
+	}
+}
+
 // TestEngineStringIKLlamaHasNoBuildNumber is internal/card's test of the same
 // name, run against this package's copy of the rule: the two renderings of one
 // summary must never disagree about how a version is spelled (TTP-33).

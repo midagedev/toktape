@@ -246,12 +246,39 @@ func hasWarning(tp *tape.Tape, want string) bool {
 	return false
 }
 
-// TestOnlyTheEvalVerbExitsOnASecondSignal: the terminal UIs restore the screen
-// on their own way out, so an exit in the middle of it is for eval alone.
-func TestOnlyTheEvalVerbExitsOnASecondSignal(t *testing.T) {
-	for verb, want := range map[string]bool{"eval": true, "record": false, "chat": false, "play": false, "check": false} {
-		if got := secondSignalExits[verb]; got != want {
-			t.Errorf("secondSignalExits[%q] = %v, want %v", verb, got, want)
+// TestOnlyAVerbWithoutAScreenExitsOnASecondSignal: the terminal UIs restore the
+// screen on their own way out, so an exit in the middle of it is for the verbs
+// that run without one.
+//
+// Re-pinned 2026-12-06 (recgap, the review of cfc6e8b): the test said eval
+// alone, with record and every screen false. A recording that runs plain joins
+// eval. Derivation: both write their result once, at the end, and tape.Write
+// writes a temporary file and renames it (internal/tape/io.go), so an exit at
+// an arbitrary instant leaves no half tape. "Runs plain" is the mode that will
+// run (recordRunsPlain): --tui with stdout on a terminal is a screen, --tui
+// with stdout on a pipe falls back to plain. FAIL-first: with record out of
+// secondSignalExits the plain rows below report false.
+func TestOnlyAVerbWithoutAScreenExitsOnASecondSignal(t *testing.T) {
+	tty, pipe := terminalStandIn(t), pipeStandIn(t)
+	for _, tc := range []struct {
+		verb   string
+		args   []string
+		stdout *os.File
+		want   bool
+	}{
+		{"eval", []string{"eval"}, pipe, true},
+		{"eval", []string{"eval"}, tty, true},
+		{"record", []string{"--url", "x"}, pipe, true},
+		{"record", []string{"--url", "x"}, tty, true},
+		{"record", []string{"--tui"}, tty, false},
+		{"record", []string{"--tui"}, pipe, true},
+		{"chat", []string{"chat"}, tty, false},
+		{"chat", []string{"chat"}, pipe, false},
+		{"play", []string{"play", "x.tape"}, tty, false},
+		{"check", []string{"check"}, pipe, false},
+	} {
+		if got := secondSignalExits(tc.verb, tc.args, tc.stdout); got != tc.want {
+			t.Errorf("secondSignalExits(%q, %q, tty=%v) = %v, want %v", tc.verb, tc.args, isTTY(tc.stdout), got, tc.want)
 		}
 	}
 }

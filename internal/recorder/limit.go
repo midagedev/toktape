@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -376,7 +377,11 @@ func (c *clock) stop() {
 func markCut(recs []tape.RequestRecord, live []bool) int {
 	n := 0
 	for i := range recs {
-		if i >= len(live) || !live[i] || recs[i].Prompt.FinishReason != "" {
+		if i >= len(live) || !live[i] {
+			continue
+		}
+		if recs[i].Prompt.FinishReason != "" {
+			keepFinished(&recs[i])
 			continue
 		}
 		recs[i].Prompt.Cut = true
@@ -384,6 +389,29 @@ func markCut(recs []tape.RequestRecord, live []bool) int {
 		n++
 	}
 	return n
+}
+
+// cancelledStreamPrefix opens the Error internal/server writes for a stream
+// the client cancelled (midStreamReadError): "server: the stream was cancelled
+// after 3 tokens: context canceled", with the cause the context had at the end
+// of the sentence. It is the only spelling of a cancel the records carry, and
+// the stop tests send a real cancel through a real stream, so a change to the
+// words there turns them red.
+const cancelledStreamPrefix = "server: the stream was cancelled after "
+
+// keepFinished clears the Error of a stream that has the server's finish word
+// and no failure but the cancel that came after it (recgap, 2026-12-06). The
+// finish chunk is the answer; what a cancel between it and "[DONE]" costs is
+// the closing usage and timings, and reading it as a failed stream threw the
+// answer away — a single-stream run said "before a stream answered" and wrote
+// no tape. The word is the server's own, so the stream is whole: it is not
+// marked cut, and it is not counted among the streams the stop or the clock
+// ended. A stream that failed in any other way after its finish word (the
+// connection dropped, an error event) keeps its Error.
+func keepFinished(r *tape.RequestRecord) {
+	if r.Prompt.FinishReason != "" && strings.HasPrefix(r.Error, cancelledStreamPrefix) {
+		r.Error = ""
+	}
 }
 
 // allFailed reports whether no record is usable: every stream carries an error.

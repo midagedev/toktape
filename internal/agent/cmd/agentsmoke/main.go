@@ -38,6 +38,11 @@ func main() {
 	}
 }
 
+// openEnv opens the sandbox. A variable so the signal test, which runs this
+// command as a child process, can give it an environment that needs no
+// container tool and no namespaces (recgap, 2026-12-06).
+var openEnv = agent.OpenEnv
+
 // stoppedError is a run a signal ended after some episodes finished; its
 // message is the one line naming the signal, the episodes and the file.
 type stoppedError struct{ msg string }
@@ -104,7 +109,7 @@ func run(ctx context.Context) error {
 		}
 	}
 
-	env, root, err := agent.OpenEnv(ctx, agent.EnvConfig{Mode: *sandbox, Image: *image, WorkRoot: *workRoot})
+	env, root, err := openEnv(ctx, agent.EnvConfig{Mode: *sandbox, Image: *image, WorkRoot: *workRoot})
 	if err != nil {
 		return err
 	}

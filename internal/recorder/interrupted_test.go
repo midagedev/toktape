@@ -130,9 +130,14 @@ func TestStoppedRunBeforeAnyTokenHasNoTape(t *testing.T) {
 	}
 }
 
-// A run whose streams all ended on their own before the context did is whole:
-// a stop that arrives too late is not a stop.
-func TestAStopAfterTheRunEndedChangesNothing(t *testing.T) {
+// A stop that arrives once the tape is built (the Progress hook's EventDone
+// fires after stream() has returned and the summary is reduced) changes
+// nothing: the run is whole and carries no stop marker. This covers only the
+// stop after the tape; the window between a stream's end and the stop
+// judgement has no hook a real run can hit on purpose, so it is held where it
+// is decided: state.OnEnd (TestOnEndRecordsWhetherTheCallerHadStopped) and the
+// real-path test of a stream that died before a later stop (stopedges_test.go).
+func TestAStopAfterTheTapeIsBuiltChangesNothing(t *testing.T) {
 	srv := pacedServer(t, time.Millisecond, 8)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)

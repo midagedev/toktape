@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -254,5 +255,111 @@ func TestHangupStaysIgnoredUnderNohup(t *testing.T) {
 	case <-ctx.Done():
 		t.Errorf("an ignored SIGHUP stopped the run: %v", Cause(ctx))
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A failed write to a watched writer is a stop (recgap, 2026-12-06): the
+// context ends with SIGPIPE as its cause, the same shape as the other stops. A
+// write on a live pipe, and a failure that is not a broken pipe, are not.
+func TestWatchPipeStopsOnABrokenWrite(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, wrap, release := WatchPipe(context.Background())
+	defer release()
+	pw := wrap(w)
+
+	if _, err := pw.Write([]byte("x")); err != nil {
+		t.Fatalf("a write on a live pipe failed: %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("a write on a live pipe stopped the run: %v", Cause(ctx))
+	}
+	_ = r.Close()
+	if _, err := pw.Write([]byte("y")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the write on a closed pipe returned %v, want EPIPE (the caller still sees the error)", err)
+	}
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("a broken pipe did not end the run")
+	}
+	if c := Cause(ctx); c == nil || c.Sig != syscall.SIGPIPE {
+		t.Errorf("cause %v, want SIGPIPE", c)
+	}
+	if got, want := Reason(ctx), "interrupted by SIGPIPE"; got != want {
+		t.Errorf("reason %q, want %q", got, want)
+	}
+	if !errors.Is(context.Cause(ctx), context.Canceled) {
+		t.Error("a broken pipe does not unwrap to context.Canceled")
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestWatchPipeLeavesOtherWriteErrorsAlone(t *testing.T) {
+	ctx, wrap, release := WatchPipe(context.Background())
+	defer release()
+	for _, err := range []error{io.ErrShortWrite, syscall.ENOSPC, syscall.EBADF} {
+		if _, got := wrap(failingWriter{err}).Write([]byte("x")); !errors.Is(got, err) {
+			t.Errorf("the write returned %v, want %v unchanged", got, err)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Errorf("a write error that is not a broken pipe stopped the run: %v", Cause(ctx))
+	}
+}
+
+// The signal alone is not the evidence: os/signal documents that a notified
+// SIGPIPE arrives for a broken write on any descriptor, and a socket the HTTP
+// client wrote to after its server went away is no reason to stop a run.
+func TestWatchPipeIgnoresTheSignalItself(t *testing.T) {
+	ctx, _, release := WatchPipe(context.Background())
+	defer release()
+	send(t, syscall.SIGPIPE)
+	select {
+	case <-ctx.Done():
+		t.Errorf("a SIGPIPE with no failed write on a watched writer stopped the run: %v", Cause(ctx))
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestWatchPipeReleaseIsIdempotent(t *testing.T) {
+	ctx, _, release := WatchPipe(context.Background())
+	release()
+	release()
+	if !errors.Is(context.Cause(ctx), context.Canceled) || Cause(ctx) != nil {
+		t.Errorf("a released run's cause is %v, want a plain cancellation", context.Cause(ctx))
+	}
+}
+
+func TestNameSpellsSIGPIPE(t *testing.T) {
+	if got := Name(syscall.SIGPIPE); got != "SIGPIPE" {
+		t.Errorf("Name(SIGPIPE) = %q", got)
+	}
+}
+
+// IsReason is the reading of what Reason writes, so the card's test of a stop
+// marker and the writers of the marker cannot drift apart.
+func TestIsReasonReadsWhatReasonWrites(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	signalled, cancelSig := context.WithCancelCause(context.Background())
+	cancelSig(&Signal{Sig: syscall.SIGHUP})
+	piped, cancelPipe := context.WithCancelCause(context.Background())
+	cancelPipe(&Signal{Sig: syscall.SIGPIPE})
+	for name, ctx := range map[string]context.Context{"cancelled": cancelled, "SIGHUP": signalled, "SIGPIPE": piped} {
+		if got := Reason(ctx); !IsReason(got) {
+			t.Errorf("%s: IsReason(%q) = false, want true", name, got)
+		}
+	}
+	for _, not := range []string{"", "5 errors in a row, the server is unusable", "the interrupted run", "interrupted by", "Interrupted"} {
+		if IsReason(not) {
+			t.Errorf("IsReason(%q) = true, want false", not)
+		}
 	}
 }

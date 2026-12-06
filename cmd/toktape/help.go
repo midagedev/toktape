@@ -31,11 +31,13 @@ The contract
   Every invocation ends in one of a fixed set of exit codes, 0 to 6, listed in
   ` + "`toktape --help`" + `. Branch on the code, never on the message; the messages are
   for people. 6 (interrupted) is a run you stopped with SIGINT, SIGTERM or
-  SIGHUP (a dropped ssh; not under --tui): an eval run keeps the items it
-  finished, a recording keeps the streams it had, each in a tape whose warnings
-  say it is partial ("stopped after 37 tokens on 1 stream: interrupted by
-  SIGTERM"), and one line on stderr names the signal, what was kept and the
-  file. Under -o json stdout still holds exactly one object, the run summary.
+  SIGHUP (a dropped ssh; not under --tui), or one whose stdout or stderr pipe
+  broke (an ssh with no pty that dropped; reported as SIGPIPE): an eval run
+  keeps the items it finished, a recording keeps the streams it had, each in a
+  tape whose warnings say it is partial ("stopped after 37 tokens on 1 stream:
+  interrupted by SIGTERM"), and one line on stderr names the signal, what was
+  kept and the file. The card carries the same fact as the run_interrupted
+  caveat. Under -o json stdout still holds exactly one object, the run summary.
   A stop before anything was kept writes no tape and says so.
   With -o json (or -o jsonl), stdout carries exactly one JSON object either
   way, so there is one parse path and not two.
@@ -167,10 +169,10 @@ Is this number quotable: read caveats, not warnings
 
   Branch on ` + "`code`" + ` and ` + "`severity`" + `; the sentence is for people. The codes today:
   streams_failed, answer_cut, short_generation, cold_cache,
-  short_prompt_for_prefill, client_disagrees_with_server, recorded,
-  machine_contended, conditions_changed, run_cut_by_clock, no_proc_view. The
-  list is open — a newer toktape may add one, and a reader that branched on a
-  code it knows keeps working.
+  short_prompt_for_prefill, client_disagrees_with_server, run_interrupted,
+  recorded, machine_contended, conditions_changed, run_cut_by_clock,
+  no_proc_view. The list is open — a newer toktape may add one, and a reader
+  that branched on a code it knows keeps working.
 
 Why a card does not say what you expected
   ` + "`card <tape> --explain`" + ` prints, on stderr, every qualification check with
