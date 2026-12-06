@@ -29,6 +29,14 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("TOKTAPE_AS_MAIN") == "1" {
 		root := os.Getenv("TOKTAPE_FSROOT")
+		if os.Getenv("TOKTAPE_CHAT_ON_PIPES") == "1" {
+			// chat refuses a stdout that is not a terminal, and a child with its
+			// stdio on pipes the test holds is the only way to break one.
+			chatNeedsTerminal = false
+			// and bubbletea given no input opens /dev/tty, which a child with
+			// no terminal does not have: the keys come on stdin.
+			tuiInput = os.Stdin
+		}
 		pinCollectors = func(o recorder.Options) recorder.Options {
 			o.FSRoot = root
 			o.GPU = gpu.Null{}
@@ -394,7 +402,7 @@ func TestWatchPipesWrapsOnlyStderr(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = outW.Close(); _ = errW.Close() })
 
-	ctx, so, se, release := watchPipes(context.Background(), outW, errW)
+	ctx, so, se, release := watchPipes(context.Background(), outW, errW, false)
 	defer release()
 	if so != io.Writer(outW) {
 		t.Errorf("stdout was wrapped: %T", so)
@@ -416,5 +424,67 @@ func TestWatchPipesWrapsOnlyStderr(t *testing.T) {
 	}
 	if ctx.Err() == nil {
 		t.Fatal("a broken stderr did not stop the run")
+	}
+}
+
+// A verb whose screen is stdout has the run to stop on a break there (recgap3,
+// 2026-12-06): watchPipes wraps stdout as well when it is told so, and the
+// first failed write ends the context with SIGPIPE as its cause. The other
+// stream's wrapper is the one the verbs without a screen have.
+func TestWatchPipesWrapsStdoutForAScreen(t *testing.T) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = outW.Close(); _ = errW.Close(); _ = errR.Close() })
+
+	ctx, so, se, release := watchPipes(context.Background(), outW, errW, true)
+	defer release()
+	if so == io.Writer(outW) || se == io.Writer(errW) {
+		t.Fatalf("a screen's stdout and stderr are both wrapped; got %T and %T", so, se)
+	}
+	_ = outR.Close()
+	if _, err := so.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the write on a closed stdout returned %v, want EPIPE", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("a broken stdout did not stop the session")
+	}
+	if sig := interrupt.Cause(ctx); sig == nil || sig.Sig != syscall.SIGPIPE {
+		t.Errorf("the cause is %v, want a SIGPIPE signal", context.Cause(ctx))
+	}
+}
+
+// pipeWatch: chat watches both streams though it is not a session stop (SIGHUP
+// still ends its screen the old way); a plain record and eval watch stderr; the
+// other screens and the verbs that write one result watch nothing, so
+// `toktape ls | head` ends the way a pipeline expects.
+func TestPipeWatchPerVerb(t *testing.T) {
+	for _, tc := range []struct {
+		verb          string
+		args          []string
+		tty           bool
+		pipes, screen bool
+	}{
+		{"chat", []string{"chat"}, true, true, true},
+		{"chat", []string{"chat"}, false, true, true},
+		{"record", []string{"--url", "x"}, false, true, false},
+		{"record", []string{"--tui"}, true, false, false},
+		{"eval", []string{"eval"}, false, true, false},
+		{"play", []string{"play", "x.tape"}, true, false, false},
+		{"ls", []string{"ls"}, false, false, false},
+	} {
+		stdout := pipeStandIn(t)
+		if tc.tty {
+			stdout = terminalStandIn(t)
+		}
+		pipes, screen := pipeWatch(tc.verb, tc.args, stdout)
+		if pipes != tc.pipes || screen != tc.screen {
+			t.Errorf("pipeWatch(%q, tty=%v) = %v, %v; want %v, %v", tc.verb, tc.tty, pipes, screen, tc.pipes, tc.screen)
+		}
 	}
 }

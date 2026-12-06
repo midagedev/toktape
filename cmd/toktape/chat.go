@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/tape"
 	"github.com/midagedev/toktape/internal/tui"
@@ -312,6 +314,11 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		Send: sendTurn, Cancel: cancelTurn,
 	})
 	close(screenGone)
+	// Why the screen ended is read before anything below cancels ctx itself: a
+	// stop — a signal, or the stdout or stderr pipe breaking (watchPipes, whose
+	// wrapper makes the *Signal for SIGPIPE) — leaves its signal as the cause of
+	// the context the screen ran under, and the user's /exit leaves none.
+	stop := interrupt.Cause(ctx)
 
 	// The screen is gone. End a turn still in flight — the user left in the
 	// middle of it — and wait for the recorder to hand it back, so Close
@@ -338,6 +345,9 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 	s, oerr := sess, openErr
 	mu.Unlock()
 	if s == nil {
+		if stop != nil {
+			return c.failf(exitInterrupted, "toktape chat: %s before the session opened; nothing was recorded", stop)
+		}
 		if oerr != nil && !errors.Is(oerr, context.Canceled) {
 			return c.reportRecordError(oerr, opts.BaseURL != "")
 		}
@@ -351,12 +361,17 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		asked := attempted
 		mu.Unlock()
 		if errors.Is(err, recorder.ErrAllStreamsFailed) && asked == 0 {
+			if stop != nil {
+				return c.failf(exitInterrupted, "toktape chat: %s before anything was asked; nothing was recorded", stop)
+			}
 			fmt.Fprintln(c.stderr, "toktape chat: nothing was asked, so nothing was recorded")
 			return exitOK
 		}
 		return c.reportRecordError(err, opts.BaseURL != "")
 	}
-	arts, saveErr := saveRun(cfg.outDir, tp, cfg.card)
+	// A session a stop ended is saved as the session's record, but its PNG card
+	// is not made: a partial session is not one to post (as record's).
+	arts, saveErr := saveRun(cfg.outDir, tp, cfg.card && stop == nil)
 	if saveErr != nil {
 		if arts.tape == "" {
 			return c.usagef("toktape: %v", saveErr)
@@ -364,14 +379,41 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		fmt.Fprintf(c.stderr, "toktape: %v\n", saveErr)
 	}
 	// The screen is gone by now, so the card lands in the scrollback where
-	// the conversation was.
-	if code := printCard(c, tp, cfg); code != exitOK {
+	// the conversation was. A card that could not be written is outputLost's
+	// (exit 6, one line, the tape named) — the process has to get here alive to
+	// say it, which is what watching SIGPIPE buys (watchPipes).
+	code, werr := writeCard(c, tp, cfg)
+	if code != exitOK {
 		return code
+	}
+	if stop != nil {
+		// The stop is exit 6 and its line the one line. A pipe that broke is
+		// that line's news already: when the card failed on the same break, a
+		// second line saying "stdout closed" would be the stop twice.
+		if werr != nil && !(stop.Sig == syscall.SIGPIPE && interrupt.IsBrokenPipe(werr)) {
+			c.outputLost(werr, arts.tape)
+		}
+		return c.reportChatStopped(stop, tp, arts)
+	}
+	if werr != nil {
+		return c.outputLost(werr, arts.tape)
 	}
 	if !cfg.quiet {
 		fmt.Fprint(c.stderr, chatSavedNote(arts))
 	}
 	return exitOK
+}
+
+// reportChatStopped is the one line a stopped chat ends with, after its tape is
+// saved: what stopped it, how many turns the session had, and the file. Like
+// reportStopped's it is on stderr whatever -o says, and it is exit 6.
+func (c *cli) reportChatStopped(stop *interrupt.Signal, tp *tape.Tape, arts artifacts) int {
+	turns := fmt.Sprintf("%d turns", len(tp.Requests))
+	if len(tp.Requests) == 1 {
+		turns = "1 turn"
+	}
+	fmt.Fprintf(c.stderr, "toktape chat: %s after %s; session saved %s\n", stop, turns, tildePath(arts.tape))
+	return exitInterrupted
 }
 
 // chatSavedNote is what a chat ends with, in place of record's share block.

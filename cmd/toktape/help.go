@@ -38,7 +38,9 @@ The contract
   interrupted by SIGTERM"), and one line on stderr names the signal, what was
   kept and the file. The card carries the same fact as the run_interrupted
   caveat. Under -o json stdout still holds exactly one object, the run summary.
-  A stop before anything was kept writes no tape and says so. A stdout pipe
+  A stop before anything was kept writes no tape and says so. toktape chat
+  stops the same way (SIGINT, SIGTERM, or its stdout breaking): the session is saved
+  with the turn in flight cut, one line names the file, exit 6. A stdout pipe
   that breaks after the run finished (the card or the JSON could not be
   written) is 6 too, with the whole tape saved: one stderr line says
   "stdout closed (SIGPIPE) before the result was written" and names the tape.

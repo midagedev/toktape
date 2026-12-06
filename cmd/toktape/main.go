@@ -55,7 +55,7 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 // and never hold the screen: eval and a recording are those. A recording whose
 // live screen runs is not, because the screen owns the terminal that just went
 // away and its own restore has nothing left to do; chat and play are screens
-// always. Every other verb keeps the default, which ends the process, so
+// always (chat's pipes are pipeWatch's). Every other verb keeps the default, which ends the process, so
 // `toktape ls | head` still ends the way a pipeline expects.
 //
 // The pipe half rests on the same fact as the SIGHUP half: a verb that keeps
@@ -106,6 +106,23 @@ func tuiAsked(args []string) bool {
 	return on
 }
 
+// pipeWatch says which of the invocation's streams a broken pipe stops it
+// through (recgap3, 2026-12-06): stderr for every verb that keeps its work when
+// stopped (sessionStops) — it is the stream those write to while they run — and,
+// for a verb whose screen is its stdout, stdout as well. chat is that verb: its
+// screen writes stdout all session, so a stdout that breaks mid-session has a
+// session to stop (it ends like a signal does: the turn in flight is cut, the
+// session saved, exit 6), and its card is written to stdout when the session is
+// over, where SIGPIPE would otherwise end the process with the tape saved and
+// nothing said. chat is not in sessionStops: SIGHUP, a dropped terminal, still
+// ends a screen the old way.
+func pipeWatch(verb string, args []string, stdout io.Writer) (pipes, screen bool) {
+	if verb == "chat" {
+		return true, true
+	}
+	return sessionStops(verb, args, stdout), false
+}
+
 // runMain is main with its streams and arguments given: the one place the
 // process's signals become the run's context, so a test can send itself a
 // real signal and watch what Run does with it.
@@ -117,9 +134,9 @@ func runMain(stdout, stderr io.Writer, args []string) int {
 		Hangup:      stops,
 	})
 	defer stop()
-	if stops {
+	if pipes, screen := pipeWatch(verb, args, stdout); pipes {
 		var release func()
-		ctx, stdout, stderr, release = watchPipes(ctx, stdout, stderr)
+		ctx, stdout, stderr, release = watchPipes(ctx, stdout, stderr, screen)
 		defer release()
 	}
 	return Run(ctx, stdout, stderr, args)
@@ -141,10 +158,13 @@ func runMain(stdout, stderr io.Writer, args []string) int {
 // made it (cli.outputLost reports it, exit 6). The handler is installed for
 // either stream all the same: with SIGPIPE notified a write to fd 1 returns
 // EPIPE, and without it the process dies of the signal on that last write, tape
-// saved and nothing said. If a verb ever writes stdout mid-run, wrap it here
-// and give it a test that breaks stdout alone, red with the wrapping off
-// (TestRecordBrokenPipeKeepsTheStreams has that case for stderr).
-func watchPipes(ctx context.Context, stdout, stderr io.Writer) (context.Context, io.Writer, io.Writer, func()) {
+// saved and nothing said.
+//
+// screen says the verb writes stdout while it runs, which is what the paragraph
+// above leaves out (recgap3, 2026-12-06): chat's screen is stdout. Then stdout
+// is wrapped too, and a break on it stops the session. TestChatStdoutBroken* in
+// recpipe_test.go breaks stdout alone, red with the wrapping off.
+func watchPipes(ctx context.Context, stdout, stderr io.Writer, screen bool) (context.Context, io.Writer, io.Writer, func()) {
 	watched := func(w io.Writer) bool {
 		f, ok := w.(*os.File)
 		return ok && !isTTY(f)
@@ -155,6 +175,9 @@ func watchPipes(ctx context.Context, stdout, stderr io.Writer) (context.Context,
 	ctx, wrap, release := interrupt.WatchPipe(ctx)
 	if watched(stderr) {
 		stderr = wrap(stderr)
+	}
+	if screen && watched(stdout) {
+		stdout = wrap(stdout)
 	}
 	return ctx, stdout, stderr, release
 }

@@ -102,15 +102,27 @@ type chatHarness struct {
 	t      *testing.T
 	fake   *fakeChat
 	typist *io.PipeWriter
-	stdout *syncBuffer
+	stdout chatOut
 	stderr *syncBuffer
 	done   chan int
 	dir    string
 }
 
+// chatOut is the screen's stdout as the harness reads it back.
+type chatOut interface {
+	io.Writer
+	String() string
+}
+
 func startChat(t *testing.T, script []fakeTurn) *chatHarness {
 	t.Helper()
-	h := &chatHarness{t: t, fake: &fakeChat{script: script}, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1), dir: t.TempDir()}
+	return startChatOn(t, script, &syncBuffer{})
+}
+
+// startChatOn is startChat with a stdout of the test's own, for one that fails.
+func startChatOn(t *testing.T, script []fakeTurn, stdout chatOut) *chatHarness {
+	t.Helper()
+	h := &chatHarness{t: t, fake: &fakeChat{script: script}, stdout: stdout, stderr: &syncBuffer{}, done: make(chan int, 1), dir: t.TempDir()}
 	prevOpen := openChat
 	openChat = func(ctx context.Context, opts recorder.Options) (chatSession, error) {
 		h.fake.progress = opts.Progress
