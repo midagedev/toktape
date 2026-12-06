@@ -31,6 +31,7 @@ type content struct {
 	segments   []segment
 	breakdown  []legendEntry // weights / kv / compute, when the split is known
 	sum        fallbackLine  // "offloaded · 23.7 GiB placed · host RSS 3.4 GiB", whole parts only
+	sumKeep    string        // the spelling of sum the pill row leaves room for: "23.7 GiB placed"; "" when there is no figure
 	pills      []pill
 	hasPlaced  bool
 	hasProcMem bool
@@ -908,6 +909,15 @@ func (c *content) buildMemory(s *tape.RunSummary) {
 	}
 	add(word)
 	c.sum = fallbackLine{preferred: spellings[0], fallbacks: spellings[1:]}
+	// The pill row gives up one more pill rather than take the noun from the
+	// measured figure (recgap3, 2026-12-06): "46.6 GiB placed" is what the
+	// rows of six, seven and eight pills all read, where the seven with a limit
+	// pill read "46.6 GiB" because the row left it 22 px of the 24 it wants
+	// before the first pill. Only a figure that was measured gets the room: a
+	// "? placed" says nothing a bare "?" does not.
+	if placed > 0 {
+		c.sumKeep = placedPart
+	}
 
 	c.pills = []pill{
 		ranked(majFaultPill(s, c.hasProcMem), pillRankMajFault),

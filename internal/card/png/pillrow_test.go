@@ -64,7 +64,13 @@ func TestPillRowRenders(t *testing.T) {
 		for _, p := range c.pills {
 			texts = append(texts, p.text)
 		}
-		t.Logf("%s: %d pills %q", name, len(c.pills), texts)
+		cv, err := renderCanvas(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pills, _, sum := pillMarks(t, cv)
+		t.Logf("%s: %d pills %q; summary %q ends x=%d, row starts x=%d (%d px gap, rule %d)",
+			name, len(c.pills), texts, sum.Text, sum.Rect.Max.X, pills[0].Rect.Min.X, pills[0].Rect.Min.X-sum.Rect.Max.X, pillGap)
 	}
 }
 
@@ -107,16 +113,20 @@ func TestPillRowFitsItsBudget(t *testing.T) {
 		s     *tape.RunSummary
 		pills int  // pills the content has
 		fits  bool // all of them fit: no "+N"
+		// placed: the summary says "placed" after its figure. The four crowded
+		// states read the same (recgap3, 2026-12-06): the row folds one more pill
+		// before it takes the noun from the number.
+		placed bool
 	}{
-		{"4", pillRow(false, false, false, false), 4, true},
-		{"5 answer cut", pillRow(false, true, false, false), 5, true},
-		{"5 interrupted", pillRow(false, false, false, true), 5, true},
-		{"5 conditions", pillRow(true, false, false, false), 5, true},
-		{"5 limit", pillRow(false, false, true, false), 5, true},
-		{"6", pillRow(true, true, false, false), 6, false},
-		{"7 limit", pillRow(true, true, true, false), 7, false},
-		{"7 interrupted", pillRow(true, true, false, true), 7, false},
-		{"8", pillRow(true, true, true, true), 8, false},
+		{"4", pillRow(false, false, false, false), 4, true, false},
+		{"5 answer cut", pillRow(false, true, false, false), 5, true, false},
+		{"5 interrupted", pillRow(false, false, false, true), 5, true, false},
+		{"5 conditions", pillRow(true, false, false, false), 5, true, false},
+		{"5 limit", pillRow(false, false, true, false), 5, true, false},
+		{"6", pillRow(true, true, false, false), 6, false, true},
+		{"7 limit", pillRow(true, true, true, false), 7, false, true},
+		{"7 interrupted", pillRow(true, true, false, true), 7, false, true},
+		{"8", pillRow(true, true, true, true), 8, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := contentOf(t, tc.s)
@@ -140,6 +150,9 @@ func TestPillRowFitsItsBudget(t *testing.T) {
 			}
 			if strings.HasSuffix(sum.Text, "…") {
 				t.Errorf("the summary was cut: %q", sum.Text)
+			}
+			if tc.placed && !strings.HasSuffix(sum.Text, " placed") {
+				t.Errorf("the summary reads %q, want it to keep its noun (\"46.6 GiB placed\") as the other crowded states do", sum.Text)
 			}
 			var more string
 			texts := map[string]bool{}
@@ -236,6 +249,48 @@ func TestGivenUpOrder(t *testing.T) {
 	} {
 		got, hidden := row(tc.budget, tc.pills...)
 		if strings.Join(got, "|") != strings.Join(tc.want, "|") || hidden != tc.hidden {
+			t.Errorf("%s: kept %q and hid %d, want %q and %d", tc.name, got, hidden, tc.want, tc.hidden)
+		}
+	}
+}
+
+// The row gives up pills for the room "46.6 GiB placed" needs, and for the room of
+// the narrowest spelling only when the pinned pills and "+N" cannot leave the
+// first (recgap3, 2026-12-06). Pills of 100, gaps of 10, "+N" of 40: with the
+// budget for three pills and "+N" (370) two give way; with one under the pinned
+// pair and "+N" (250 < 260) the first room is out of reach, and the row is given
+// up again against the floor (480, four pills and "+N"), so one goes, not three.
+//
+// FAIL-first: with choosePills as a bare givenUp(budget) the second case keeps
+// only the pinned two and hides three.
+func TestChoosePillsFallsBackToTheFloor(t *testing.T) {
+	cut := pill{text: "answer cut", col: colBad, pinned: true}
+	stopped := pill{text: "interrupted", col: colWarn, pinned: true}
+	cache := pill{text: "cache", col: colDim, rank: pillRankCache}
+	maj := pill{text: "maj", col: colDim, rank: pillRankMajFault}
+	contended := pill{text: "contended", col: colDim, rank: pillRankContended}
+	pills := []pill{maj, cache, contended, cut, stopped}
+	widths := []int{100, 100, 100, 100, 100}
+	const gap = 10
+	moreW := func(int) int { return 40 }
+	for _, tc := range []struct {
+		name          string
+		budget, floor int
+		want          string
+		hidden        int
+	}{
+		{"the first room is reachable", 370, 480, "contended|answer cut|interrupted", 2},
+		{"the pinned pair cannot leave it", 250, 480, "maj|contended|answer cut|interrupted", 1},
+		{"neither room is reachable", 250, 250, "answer cut|interrupted", 3},
+	} {
+		shown, hidden := choosePills(pills, widths, gap, tc.budget, tc.floor, moreW)
+		var kept []string
+		for i, p := range pills {
+			if shown[i] {
+				kept = append(kept, p.text)
+			}
+		}
+		if got := strings.Join(kept, "|"); got != tc.want || hidden != tc.hidden {
 			t.Errorf("%s: kept %q and hid %d, want %q and %d", tc.name, got, hidden, tc.want, tc.hidden)
 		}
 	}

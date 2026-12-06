@@ -175,8 +175,16 @@ func (c *canvas) drawMemory(ct *content) {
 	// The pill row may not take the summary's last spelling away (recgap2,
 	// 2026-12-06): it gives up pills, lowest priority first, until the row
 	// leaves the narrowest spelling its room and the gap before the pills.
-	budget := contentR - (sumX + narrowest(c, ct.sum, stSmall) + pillGap)
-	pillsLeft := c.drawPills("memory.pill", ct.pills, contentR, memPillTop, budget)
+	// It goes one further while that keeps the figure's noun (recgap3,
+	// 2026-12-06): the room is first the one "46.6 GiB placed" needs, and only
+	// when the pinned pills cannot leave that, the narrowest spelling's.
+	roomFor := func(w int) int { return contentR - (sumX + w + pillGap) }
+	floor := roomFor(narrowest(c, ct.sum, stSmall))
+	budget := floor
+	if ct.sumKeep != "" {
+		budget = roomFor(c.measure(ct.sumKeep, stSmall))
+	}
+	pillsLeft := c.drawPills("memory.pill", ct.pills, contentR, memPillTop, budget, floor)
 	sumW := pillsLeft - pillGap - sumX
 	c.text(textOpts{
 		id: "memory.sum", s: pickWidest(c, ct.sum.preferred, ct.sum.fallbacks, stSmall, sumW),
@@ -298,14 +306,18 @@ const (
 // pillRank*) and one more pill, "+N", says how many, at the row's right end. A
 // pinned pill is never given up; if only those and "+N" are left and still do
 // not fit, the row is drawn at the width they need.
-func (c *canvas) drawPills(idPrefix string, pills []pill, rightX, top, budget int) int {
+//
+// budget is the room the caller would like and floor the room it must have
+// (recgap3, 2026-12-06; floor >= budget): the row gives up pills for budget,
+// and when even the pinned ones and "+N" do not fit in it, for floor instead.
+func (c *canvas) drawPills(idPrefix string, pills []pill, rightX, top, budget, floor int) int {
 	const padX, gap = pillPadX, pillSep
 
 	widths := make([]int, len(pills))
 	for i, p := range pills {
 		widths[i] = c.measure(p.text, stPill) + 2*padX
 	}
-	shown, hidden := givenUp(pills, widths, gap, budget, func(n int) int {
+	shown, hidden := choosePills(pills, widths, gap, budget, floor, func(n int) int {
 		return c.measure(fmt.Sprintf("+%d", n), stPill) + 2*padX
 	})
 
@@ -350,6 +362,18 @@ func (c *canvas) drawPills(idPrefix string, pills []pill, rightX, top, budget in
 	return left
 }
 
+// choosePills is givenUp for the room the caller would like, and for the room it
+// must have when the pinned pills cannot leave the first (recgap3, 2026-12-06):
+// a row of only pinned pills and "+N" still wider than budget is given up again
+// against floor, which is the looser of the two.
+func choosePills(pills []pill, widths []int, gap, budget, floor int, moreW func(int) int) (shown []bool, hidden int) {
+	shown, hidden = givenUp(pills, widths, gap, budget, moreW)
+	if rowWidth(pills, widths, shown, hidden, gap, moreW) > budget {
+		shown, hidden = givenUp(pills, widths, gap, floor, moreW)
+	}
+	return shown, hidden
+}
+
 // givenUp decides which pills a row of at most budget keeps: shown[i] is false
 // for a pill that is given up, hidden counts them. moreW is the width of the
 // "+N" pill that says N were. Pills are given up one at a time, lowest
@@ -373,23 +397,7 @@ func givenUp(pills []pill, widths []int, gap, budget int, moreW func(int) int) (
 		}
 		return pa.rank < pb.rank
 	})
-	width := func() int {
-		w, n := 0, 0
-		for i := range pills {
-			if shown[i] {
-				w += widths[i]
-				n++
-			}
-		}
-		if hidden > 0 {
-			w += moreW(hidden)
-			n++
-		}
-		if n > 1 {
-			w += gap * (n - 1)
-		}
-		return w
-	}
+	width := func() int { return rowWidth(pills, widths, shown, hidden, gap, moreW) }
 	for _, i := range order {
 		if width() <= budget {
 			break
@@ -398,6 +406,26 @@ func givenUp(pills []pill, widths []int, gap, budget int, moreW func(int) int) (
 		hidden++
 	}
 	return shown, hidden
+}
+
+// rowWidth is the width of the row a choice of pills makes: the shown ones, and
+// the "+N" pill when any were given up, with the gaps between them.
+func rowWidth(pills []pill, widths []int, shown []bool, hidden, gap int, moreW func(int) int) int {
+	w, n := 0, 0
+	for i := range pills {
+		if shown[i] {
+			w += widths[i]
+			n++
+		}
+	}
+	if hidden > 0 {
+		w += moreW(hidden)
+		n++
+	}
+	if n > 1 {
+		w += gap * (n - 1)
+	}
+	return w
 }
 
 // ----------------------------------------------------------------- ident ---
