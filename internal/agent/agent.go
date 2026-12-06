@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -207,8 +208,32 @@ func parseReply(body []byte, turn int) (reply, error) {
 	return r, nil
 }
 
+// requestCut marks the failure of a request that its context's end cut: the
+// stop, or the episode's wall cap. It keeps the failure's own words (the tape's
+// turn Error is unchanged) and wraps it, so errors.Is still sees the cause.
+// post spells it once and RunEpisode reads it, as the server package spells a
+// cancel with CancelledStream and its readers ask IsCancelled (recgap5,
+// 2026-12-06).
+type requestCut struct{ err error }
+
+func (e *requestCut) Error() string { return e.err.Error() }
+func (e *requestCut) Unwrap() error { return e.err }
+
+// isRequestCut says whether err is a failure post spelled as cut.
+func isRequestCut(err error) bool {
+	var cut *requestCut
+	return errors.As(err, &cut)
+}
+
 // post sends one request, retrying the transient failures. A non-200 is an
 // error that names the status.
+//
+// A failure of the connection or of its body under a context that has ended is
+// the context's, and is returned as a requestCut without a retry; whether it is
+// one is the rule every stoppable request here asks, server.ClientCancelled. A
+// status the server answered never is: the server failed on its own account,
+// whenever the stop arrived. A transient status whose retry the context's end
+// prevented is a cut too, because the request never got its answer.
 func (c *Config) post(ctx context.Context, body []byte) ([]byte, error) {
 	client := c.HTTP
 	if client == nil {
@@ -225,30 +250,35 @@ func (c *Config) post(ctx context.Context, body []byte) ([]byte, error) {
 			req.Header.Set("Authorization", "Bearer "+c.APIKey)
 		}
 		resp, err := client.Do(req)
-		retry := false
+		transport, retry := true, true // the connection or its body failed: tried again
 		if err == nil {
 			b, rerr := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			switch {
 			case rerr != nil:
-				err, retry = rerr, true
+				err = rerr
 			case resp.StatusCode == http.StatusOK:
 				return b, nil
 			default:
+				transport = false
 				err = fmt.Errorf("HTTP %d: %s", resp.StatusCode, clip(strings.TrimSpace(string(b)), 300))
 				retry = resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504
 			}
-		} else {
-			retry = ctx.Err() == nil
+		}
+		if transport && server.ClientCancelled(ctx, err) {
+			return nil, &requestCut{err}
 		}
 		last = err
-		if !retry || try >= len(c.Retries) || ctx.Err() != nil {
+		if !retry || try >= len(c.Retries) {
 			return nil, last
+		}
+		if ctx.Err() != nil {
+			return nil, &requestCut{last}
 		}
 		select {
 		case <-time.After(c.Retries[try]):
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, &requestCut{ctx.Err()}
 		}
 	}
 }
@@ -341,10 +371,13 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		raw, err := c.post(ectx, body)
 		tt.Elapsed = time.Since(at)
 		if err != nil {
+			// A context that ended is the reason only for a request it cut
+			// (isRequestCut): a failure the server made on its own account is
+			// an env end whenever a stop or the wall cap came after it.
 			switch {
-			case ctx.Err() != nil:
+			case ctx.Err() != nil && isRequestCut(err):
 				st.envErr = interruptedPrefix + ctx.Err().Error()
-			case ectx.Err() != nil:
+			case ectx.Err() != nil && isRequestCut(err):
 				st.capped = true // the wall cap, in the middle of a request
 			default:
 				st.envErr = "request: " + err.Error()
