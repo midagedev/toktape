@@ -1,0 +1,28 @@
+┌──────────────────────────────────────────────────────────────────────┐
+│ toktape test                                    20261124-100000-qwen │
+├──────────────────────────────────────────────────────────────────────┤
+│ MODEL    ernie-5.5-flash.gguf · Q4_K_M · ?                           │
+│ ENGINE   llama-server ? · ?                                          │
+│ RIG      ? · ? · ?                                                   │
+├──────────────────────────────────────────────────────────────────────┤
+│ ernie-5.5-flash.gguf [llama-server, Q4_K_M] / thinking default       │
+│ kmmlu       46.7 %* [34.6, 59.1] n=60  med 900 tok · 12 s            │
+│ mmlupro     46.7 % [34.6, 59.1] n=60  med 900 tok · 12 s             │
+├──────────────────────────────────────────────────────────────────────┤
+│ Budget        correct within B output tokens, over n                 │
+│               kmmlu: 1k 31.7 % · 2k 38.3 % · 4k 46.7 % (cap)         │
+│               p50 900 tok · p90 4.0k tok                             │
+│               mmlupro: 1k 31.7 % · 2k 38.3 % · 4k 46.7 % (cap)       │
+│               p50 900 tok · p90 2.2k tok                             │
+├──────────────────────────────────────────────────────────────────────┤
+│ Request       temperature 0 · seed 0 · thinking default              │
+│ Cap           4,096 tokens, reasoning and answer                     │
+│ Observed      reasoning on 110 of 120 items, 79 % of output tokens   │
+│ * kmmlu: cap-bound: 24 of 60 items hit the cap (max_tokens 4096);    │
+│   the cut items count as wrong                                       │
+│ ! kmmlu: 24 had reasoning and no answer text and count as wrong      │
+│ ! mmlupro: 2 ended on the 4,096-token cap and count as wrong         │
+│ ! mmlupro: 2 had reasoning and no answer text and count as wrong     │
+├──────────────────────────────────────────────────────────────────────┤
+│                toktape · github.com/midagedev/toktape                │
+└──────────────────────────────────────────────────────────────────────┘

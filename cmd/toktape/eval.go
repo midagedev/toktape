@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/midagedev/toktape/internal/card"
@@ -16,8 +17,9 @@ import (
 
 // `toktape eval` (2026-11-24): what a model answers, not how fast it streams.
 // modelbench's suites (KMMLU, MMLU-Pro, HumanEval and HumanEval+) asked of any
-// OpenAI-compatible server at temperature 0 with thinking off, scored by
-// deterministic rules, and recorded on an eval tape. Two tapes of the same
+// OpenAI-compatible server at temperature 0 in the model's default mode (the
+// run says which thinking mode it asked), scored by deterministic rules, and
+// recorded on an eval tape. Two tapes of the same
 // suites from two engines compare item by item with `--paired`.
 
 const evalUsage = `toktape eval — ask a model fixed task suites, score the answers, keep the tape
@@ -34,12 +36,25 @@ Usage:
   server serves it; only the answer is scored, and the reasoning is counted
   (what came back is on the card, never what was only asked). The card prints
   each suite's accuracy with its Wilson 95 % interval, and beside it the cost
-  per item and the items that ended on the token cap or had no answer text. The items are fetched from
-  Hugging Face at pinned revisions on first use, cached under ~/.toktape/cache/
-  eval, and are the same items for everyone: the tape records their hash.
+  per item and the items that ended on the token cap or had no answer text.
+  The items are fetched from Hugging Face at pinned revisions on first use,
+  cached under ~/.toktape/cache/eval, and are the same items for everyone: the
+  tape records their hash.
+
+  A score is how well a model answers within a cap, and a reasoning model
+  may think past a cap it was given. The card prints the budget curve of
+  every suite, read from the one run: the score the run would have had under
+  a cap of 1k, 2k, 4k ... tokens up to its own (the items that finished within
+  the budget and were correct, over n), with the median and 90th percentile
+  of output tokens. A row whose cut items are 5 % of n or more, or whose cap
+  is under 4096 tokens, is cap-bound: its score is marked with * and read as
+  a reading of the cap.
 
   --paired runs McNemar's exact test per suite on the items both tapes
-  answered. The two tapes must have asked the same items, or it refuses.
+  answered. The two tapes must have asked the same items, and the same
+  thinking mode, or it refuses; it refuses a pair that has a cap-bound row
+  too, unless --allow-cap-bound, which pairs every suite at the common budget
+  instead of by the headline.
 
   SIGINT or SIGTERM stops the run: no new request goes out, the request in
   flight is cancelled, and the tape is written with the items finished, its
@@ -66,8 +81,15 @@ Flags:
                         max: the highest listed level. The mode is part of
                         the row's name, and two tapes pair only in the same
                         mode
-  --max-tokens N        the cap of every request, reasoning and answer
-                        together (default 16384)
+  --max-tokens N|auto   the cap of every request, reasoning and answer
+                        together. auto (the default) is the server's context
+                        (/props n_ctx, or the listing's max_model_len) less
+                        the longest prompt and the template's margin, at most
+                        65536 (the highest default a reasoning model's
+                        publisher gives); a server that reports no context
+                        gets 65536. Time is the bound that matters, and it is
+                        set apart: --budget ends the run's asking and
+                        --request-timeout bounds one item
   --budget D            the run's wall limit (default none): no item starts
                         after it, and the items left are named per suite; an
                         item in flight finishes, within --request-timeout
@@ -79,9 +101,11 @@ Flags:
                         cannot turn thinking off (/props thinking_off is
                         neither or low_effort); every item records think_leak
   --request-timeout D   per item, the wall limit of one request (default 30m);
-                        a request that reaches it is not retried. A
+                        a request that reaches it is not retried, and the
+                        item stays in n as wrong, counted apart as timed_out
+                        (it is in no point of the budget curve). A
                         connection error, 429 and 5xx are retried four
-                        times, other errors end the item
+                        times, other errors end the item and leave n
   --test-timeout D      per HumanEval test run (default 20s)
   --sandbox MODE        auto (default: a container, else Linux namespaces),
                         container or userns
@@ -90,6 +114,9 @@ Flags:
   --python PATH         interpreter for the namespace sandboxes (default
                         python3; it needs numpy)
   --paired              compare two eval tapes given as arguments
+  --allow-cap-bound     with --paired, compare a pair that has a cap-bound row
+                        at the common budget (the smaller of the two caps)
+                        instead of refusing it
   --out DIR             where the tape is written (default ~/.toktape/runs)
   --tag TEXT, --note TEXT  label the run
   --host-label TEXT     store TEXT as the hostname
@@ -113,7 +140,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	suiteList := fs.String("suite", strings.Join(eval.Suites, ","), "suites to run")
 	suitesList := fs.String("suites", "", "suites to run (same as --suite)")
 	thinking := fs.String("thinking", eval.ThinkingDefaultMode, "default, off, max or a level the server lists")
-	maxTokens := fs.Int("max-tokens", eval.DefaultMaxTokens, "cap of every request, reasoning and answer together")
+	maxTokens := fs.String("max-tokens", eval.MaxTokensAuto, "cap of every request, reasoning and answer together: a number, or auto")
 	budget := fs.Duration("budget", 0, "wall limit of the run (0 is none)")
 	limit := fs.Int("limit", 0, "first N items of each suite")
 	dataDir := fs.String("data-dir", "", "prepared data directory")
@@ -124,6 +151,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	sandboxImage := fs.String("sandbox-image", eval.DefaultSandboxImage, "container image with python3 and numpy")
 	python := fs.String("python", "python3", "interpreter for the namespace sandboxes")
 	paired := fs.Bool("paired", false, "compare two eval tapes")
+	allowCapBound := fs.Bool("allow-cap-bound", false, "with --paired, compare cap-bound rows at the common budget")
 	outDir := fs.String("out", defaultRunsDir(), "where the tape is written")
 	tag := fs.String("tag", "", "label the run")
 	note := fs.String("note", "", "label the run")
@@ -133,7 +161,10 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		return c.badFlags("eval", evalUsage, fs, args, err)
 	}
 	if *paired {
-		return runEvalPaired(c, extra)
+		return runEvalPaired(c, extra, *allowCapBound)
+	}
+	if *allowCapBound {
+		return c.usagef("toktape eval: --allow-cap-bound is for --paired: it compares two tapes at their common budget")
 	}
 	if len(extra) > 0 {
 		return c.usagef("toktape eval: unexpected argument %q (two tapes are compared with --paired)", extra[0])
@@ -160,13 +191,14 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		}
 		suites = append(suites, s)
 	}
+	capTokens, capErr := parseMaxTokens(*maxTokens)
 	switch {
+	case capErr != nil:
+		return c.usagef("toktape eval: --max-tokens %q: use a positive number of tokens, or %s", *maxTokens, eval.MaxTokensAuto)
 	case len(suites) == 0:
 		return c.usagef("toktape eval: --suite names no suite")
 	case *limit < 0:
 		return c.usagef("toktape eval: --limit %d: use 0 for every item, or a number of items", *limit)
-	case *maxTokens < 1:
-		return c.usagef("toktape eval: --max-tokens %d: use a positive number of tokens", *maxTokens)
 	case *budget < 0:
 		return c.usagef("toktape eval: --budget %s: use a positive duration, or 0 for none", *budget)
 	case *requestTimeout <= 0 || *testTimeout <= 0:
@@ -190,7 +222,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		Fetcher:       &eval.Fetcher{CacheDir: evalCacheDir()},
 		AllowNoSwitch: *allowNoSwitch,
 		Thinking:      *thinking,
-		MaxTokens:     *maxTokens,
+		MaxTokens:     capTokens,
 		Budget:        *budget,
 
 		RequestTimeout: *requestTimeout,
@@ -209,7 +241,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 			fmt.Fprintf(c.stderr, "  %s %s: ERROR %s\n", p.Suite, p.ItemID, clipLine(p.Error, 100))
 			return
 		}
-		fmt.Fprintf(c.stderr, "%s %d/%d correct=%d capped=%d no_answer=%d elapsed_s=%.0f eta_s=%.0f\n", p.Suite, p.Done, p.Total, p.Correct, p.CapHits, p.NoAnswer, p.Elapsed.Seconds(), p.ETA.Seconds())
+		fmt.Fprintf(c.stderr, "%s %d/%d correct=%d capped=%d no_answer=%d timed_out=%d elapsed_s=%.0f eta_s=%.0f\n", p.Suite, p.Done, p.Total, p.Correct, p.CapHits, p.NoAnswer, p.TimedOut, p.Elapsed.Seconds(), p.ETA.Seconds())
 	}
 
 	tp, err := evalRun(ctx, opts)
@@ -261,6 +293,10 @@ func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 			hint = "check the host and port of --url, and that the server is up"
 		}
 		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: hint})
+	case errors.Is(err, eval.ErrNothingAsked):
+		// Not a server that answered nothing: the run never asked.
+		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
+			hint: "--budget is the run's wall limit and no item starts after it: raise it, or leave it out"})
 	case errors.Is(err, recorder.ErrAllStreamsFailed):
 		return c.fail(failure{code: exitStreams, msg: fmt.Sprintf("toktape: %v", err),
 			hint: "the server was reachable but answered no item; it has to serve POST /v1/chat/completions"})
@@ -279,7 +315,7 @@ func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 }
 
 // runEvalPaired prints McNemar's exact test per suite for two eval tapes.
-func runEvalPaired(c *cli, files []string) int {
+func runEvalPaired(c *cli, files []string, allowCapBound bool) int {
 	if len(files) != 2 {
 		return c.usagef("toktape eval --paired: expected two eval tape files, got %d", len(files))
 	}
@@ -294,8 +330,13 @@ func runEvalPaired(c *cli, files []string) int {
 		}
 		tapes[i] = tp
 	}
-	rows, err := eval.Paired(tapes[0], tapes[1])
+	rows, err := eval.PairedWith(tapes[0], tapes[1], eval.PairedOptions{AllowCapBound: allowCapBound})
 	if err != nil {
+		var bound *eval.CapBoundError
+		if errors.As(err, &bound) {
+			return c.fail(failure{code: exitUsage, msg: "toktape eval --paired: " + err.Error(),
+				hint: "--allow-cap-bound pairs the two tapes at their common budget; a rerun with a larger --max-tokens compares the scores themselves"})
+		}
 		return c.usagef("toktape eval --paired: %v", err)
 	}
 	label := func(tp *tape.Tape) string {
@@ -306,4 +347,18 @@ func runEvalPaired(c *cli, files []string) int {
 	}
 	fmt.Fprintln(c.stdout, eval.PairedTable(label(tapes[0]), label(tapes[1]), rows))
 	return exitOK
+}
+
+// parseMaxTokens reads --max-tokens: "auto" is 0 (the run fits the cap to the
+// server), a positive number is the cap.
+func parseMaxTokens(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == eval.MaxTokensAuto {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("not a positive number")
+	}
+	return n, nil
 }

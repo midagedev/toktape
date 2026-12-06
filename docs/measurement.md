@@ -79,6 +79,43 @@ draft model is in; the sampling actually sent; the draft's acceptance rate
 and step shape; flags in full and the exact quantization; contended; and
 whether N × per-stream really is the aggregate.
 
+## What an eval score is a score of
+
+`toktape eval` scores a model as the server serves it, so a model that
+reasons spends tokens before it answers, and a run's token cap is one point on
+the axis of how long it may think. Three rules keep a score from being read as
+more than it is.
+
+- **The budget curve.** The card prints each suite's score at 1k, 2k, 4k ...
+  output tokens, up to the run's own cap: the items that finished within the
+  budget and were correct, over n, with the median and 90th percentile of
+  output tokens. It is read from the one run (every record carries its
+  completion tokens and finish reason), so a short-budget score and an
+  own-length score sit side by side. The last point is the headline. A tape
+  made before the curve gets one from its records, up to its own cap.
+- **A cap-bound row is marked.** A row whose cut items are 5 % of n or more,
+  or whose cap is under 4096 tokens, prints `cap-bound: N of M items hit the
+  cap (max_tokens X)` and its score carries `*`: it ranks how long the model
+  thinks against the cap, not how well it answers. `toktape eval --paired`
+  refuses a pair with a cap-bound row; `--allow-cap-bound` pairs it at the
+  common budget (the smaller of the two caps) instead of by the headline. An
+  item whose output length the server did not report counts at a budget only
+  when it finished and the budget is at least its run's cap; at the common
+  budget, a correct such item of the tape with the larger cap is left out of
+  the pair on both sides (the table says how many), never scored wrong on one
+  side.
+- **The default cap fits the server.** `--max-tokens auto` is the server's
+  context less the longest prompt and the template's margin, at most 65536;
+  `--max-tokens N` overrides it. Time is the bound that matters and it is set
+  apart: `--budget` ends the run's asking, `--request-timeout` bounds one
+  item. An item that reaches that per-item wall limit stays in n as not
+  correct and is counted apart as `timed_out` (card line, progress line, the
+  row's metrics); it is in no point of the budget curve, so a slow model does
+  not score over the items it finished. A run in which every item timed out
+  still writes its tape (0 of n, all counted as timed out), and kogen's verdict
+  rows (stay, clean, health) are over the replies, which a timed-out item does
+  not have.
+
 ## FAQ
 
 **Why not `llama-bench`?** Use both. `llama-bench` measures the engine's

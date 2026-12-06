@@ -54,18 +54,53 @@ func survivingSignals(t *testing.T) {
 
 // signalServer answers the first k chat requests with the right letter. The
 // k+1st (once: a run that went on past it is answered at once) sends this process SIGTERM and then hangs until its client goes away,
-// which is the item in flight when the run is stopped. cancelled is true once
-// that client is gone; asked counts every chat request that arrived.
-func signalServer(t *testing.T, k int32) (srv *httptest.Server, asked *atomic.Int32, cancelled *atomic.Bool) {
+// which is the item in flight when the run is stopped. The returned
+// inFlightRequest says whether that client went away; asked counts every chat
+// request that arrived.
+func signalServer(t *testing.T, k int32) (srv *httptest.Server, asked *atomic.Int32, held *inFlightRequest) {
 	t.Helper()
 	return signalServerWith(t, k, syscall.SIGTERM)
 }
 
 // signalServerWith is signalServer with the signal it sends named (recsig,
 // 2026-12-06: SIGHUP stops an eval run too).
-func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.Server, asked *atomic.Int32, cancelled *atomic.Bool) {
+func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.Server, asked *atomic.Int32, held *inFlightRequest) {
 	t.Helper()
-	asked, cancelled = new(atomic.Int32), new(atomic.Bool)
+	return signalServerLagging(t, k, sig, 0)
+}
+
+// inFlightRequest is the request a signalServer holds open for the run to
+// cancel.
+//
+// ttfix, 2026-12-07: the tests read "was it cancelled" right after the run
+// returned, and the run returns as soon as ITS side has cancelled. The server
+// notices a client that went away some time later, on its own goroutine, so
+// under load the flag was still unset (TestEvalSignalKeepsTheFinishedItems
+// failed once in a full run and passed 5 of 5 alone). Cancelled waits for the
+// handler to return, which it always does (its fallback answers at 5 s), so
+// the answer no longer depends on the race.
+type inFlightRequest struct {
+	gone atomic.Bool   // the server saw the client go away before its fallback
+	over chan struct{} // closed when the handler for this request returns
+}
+
+// Cancelled reports whether the run cancelled the request: it waits until the
+// server has finished with it, then reads what the server saw.
+func (f *inFlightRequest) Cancelled(t *testing.T) bool {
+	t.Helper()
+	select {
+	case <-f.over:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the server never finished with the request it held open")
+	}
+	return f.gone.Load()
+}
+
+// signalServerLagging is signalServerWith whose handler notices the client
+// going away only after lag, as a server under load does.
+func signalServerLagging(t *testing.T, k int32, sig syscall.Signal, lag time.Duration) (srv *httptest.Server, asked *atomic.Int32, held *inFlightRequest) {
+	t.Helper()
+	asked, held = new(atomic.Int32), &inFlightRequest{over: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, bothProps) })
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"stub.gguf"}]}`) })
@@ -76,6 +111,7 @@ func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.
 			fmt.Fprint(w, body)
 			return
 		}
+		defer close(held.over)
 		// The request body is read to its end first: a Go server notices a
 		// client that went away only after it has read the whole body.
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -84,7 +120,8 @@ func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.
 		}
 		select {
 		case <-r.Context().Done():
-			cancelled.Store(true)
+			time.Sleep(lag)
+			held.gone.Store(true)
 		case <-time.After(5 * time.Second):
 			// the run did not cancel its request: answer it, so a missing
 			// handler shows as a run that went on, not as a hang
@@ -95,14 +132,14 @@ func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.
 	})
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv, asked, cancelled
+	return srv, asked, held
 }
 
 func TestEvalSignalKeepsTheFinishedItems(t *testing.T) {
 	hermetic(t)
 	survivingSignals(t)
 	const k = 3
-	srv, asked, cancelled := signalServer(t, k)
+	srv, asked, held := signalServer(t, k)
 	out := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -146,8 +183,29 @@ func TestEvalSignalKeepsTheFinishedItems(t *testing.T) {
 	if got := asked.Load(); got != k+1 {
 		t.Errorf("%d chat requests reached the server, want %d (the finished items and the one in flight)", got, k+1)
 	}
-	if !cancelled.Load() {
+	if !held.Cancelled(t) {
 		t.Error("the request in flight was not cancelled")
+	}
+}
+
+// The assertion above does not depend on how soon the server notices: here the
+// server notices 300 ms after the run has returned (ttfix, 2026-12-07; FAIL-first:
+// reading the flag at once, as the test did, reports "not cancelled" on every
+// run of this server).
+func TestEvalSignalSeesACancelThatTheServerNoticesLate(t *testing.T) {
+	hermetic(t)
+	survivingSignals(t)
+	srv, asked, held := signalServerLagging(t, 2, syscall.SIGTERM, 300*time.Millisecond)
+	out := t.TempDir()
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(&stdout, &stderr, []string{"eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", evalData12(t), "--out", out})
+
+	if code != exitInterrupted || asked.Load() != 3 {
+		t.Fatalf("exit %d after %d requests, want %d after 3\nstderr:\n%s", code, asked.Load(), exitInterrupted, stderr.String())
+	}
+	if !held.Cancelled(t) {
+		t.Error("the request in flight was cancelled, and the server noticed it late: it must still be reported cancelled")
 	}
 }
 

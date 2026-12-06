@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/midagedev/toktape/internal/budget"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -40,16 +41,31 @@ func EvalSuiteLabel(s tape.EvalSuiteSummary) string {
 }
 
 // EvalSuiteLine is one suite's row: "mmlupro     74.5 % [70.1, 78.5] n=420".
-// A suite with no answered item has no figure: its accuracy is "?".
-func EvalSuiteLine(s tape.EvalSuiteSummary) string { return evalSuiteLine(s, evalLabelW) }
+// A suite with no answered item has no figure: its accuracy is "?". e is the
+// run's summary: its thinking mode and cap decide whether the row carries the
+// cap-bound mark (ttfix, 2026-12-07: the function took no summary, so a
+// thinking-off run was judged as a thinking one and marked by the cap floor).
+func EvalSuiteLine(s tape.EvalSuiteSummary, e *tape.EvalSummary) string {
+	return evalRowLine(s, e, evalLabelW)
+}
 
-func evalSuiteLine(s tape.EvalSuiteSummary, labelW int) string {
+// evalRowLine is a suite's row, its score marked with * when the row is
+// cap-bound (2026-12-07): the cap decided how many of its items could be
+// right, so the score reads as a reading of the cap. e is the run's summary,
+// which holds the cap and the thinking mode the verdict needs; nil judges by
+// the row's own cut items only: with no run there is no mode, and the cap floor
+// is about a run that asked for thinking, so it is not assumed.
+func evalRowLine(s tape.EvalSuiteSummary, e *tape.EvalSummary, labelW int) string {
 	label := fmt.Sprintf("%-*s", labelW, EvalSuiteLabel(s))
 	if s.N == 0 {
 		return fmt.Sprintf("%s  %s  n=0", label, unknown)
 	}
-	return fmt.Sprintf("%s  %.1f %% [%.1f, %.1f] n=%d", label,
-		100*float64(s.Correct)/float64(s.N), 100*s.WilsonLo, 100*s.WilsonHi, s.N)
+	mark := ""
+	if b := budget.OfRow(s, e); b.Over || (b.Floor && e != nil) {
+		mark = "*"
+	}
+	return fmt.Sprintf("%s  %.1f %%%s [%.1f, %.1f] n=%d", label,
+		100*float64(s.Correct)/float64(s.N), mark, 100*s.WilsonLo, 100*s.WilsonHi, s.N)
 }
 
 // EvalSuiteCost is what an item of the suite cost, beside its score:
@@ -240,14 +256,95 @@ func EvalQualifiers(e *tape.EvalSummary) []string {
 		if e.MaxTokens > 0 {
 			cap = "the " + groupThousands(e.MaxTokens) + "-token cap"
 		}
-		if n := int(s.Metrics["cap_hits"]); n > 0 {
+		// A cap-bound row says its cuts in the cap-bound line (EvalCapBound).
+		if n := int(s.Metrics["cap_hits"]); n > 0 && !budget.OfRow(s, e).Is() {
 			out = append(out, fmt.Sprintf("%s: %d ended on %s and count as wrong", s.Suite, n, cap))
+		}
+		if n := int(s.Metrics[budget.MetricTimedOut]); n > 0 {
+			out = append(out, fmt.Sprintf("%s: %d got no reply within the per-item wall limit and count as wrong", s.Suite, n))
 		}
 		if n := int(s.Metrics["no_answer"]); n > 0 {
 			out = append(out, fmt.Sprintf("%s: %d had reasoning and no answer text and count as wrong", s.Suite, n))
 		}
 	}
 	return out
+}
+
+// EvalCapBound is one line for each cap-bound row (2026-12-07): its suite,
+// how many items hit the cap and what the cap was, and that the cut items
+// count as wrong. A row whose score the cap decided is not read as how well
+// the model answers; the row's score carries a * that these lines explain.
+func EvalCapBound(e *tape.EvalSummary) []string {
+	var out []string
+	for _, s := range e.Suites {
+		b := budget.OfRow(s, e)
+		if !b.Is() {
+			continue
+		}
+		line := EvalSuiteLabel(s) + ": " + b.Line()
+		if b.Capped > 0 && s.Family == "" {
+			line += "; the cut items count as wrong"
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// evalTokens is a token count as the card prints it: "820", "1.0k". The k is
+// 1024, as the budget labels of the same line are (budget.Label), so a p90 at
+// the 1k point prints "1.0k" and one at 1,000 tokens prints "1000".
+func evalTokens(v float64) string {
+	if v >= 1024 {
+		return fmt.Sprintf("%.1fk", v/1024)
+	}
+	return fmt.Sprintf("%.0f", v)
+}
+
+// EvalBudget is the budget curve of each suite row that has one: the score
+// the run would have had under a cap of B tokens, B up to the run's own cap
+// (the last point, marked, is the headline), and the median and 90th
+// percentile of output tokens. It reads the counts a row carries in its
+// metrics, so a tape from before the curve prints none. Family rows are left
+// to the suite's own line; the metrics still hold theirs.
+func EvalBudget(e *tape.EvalSummary) []string {
+	var out []string
+	for _, s := range e.Suites {
+		if s.Family != "" || s.N == 0 || !budget.Accuracy(s) {
+			continue
+		}
+		c, ok := budget.FromMetrics(s.Metrics, s.N)
+		if !ok {
+			continue
+		}
+		var parts []string
+		for i, p := range c.Points {
+			part := fmt.Sprintf("%s %.1f %%", budget.Label(p.Budget), 100*float64(p.Correct)/float64(s.N))
+			if i == 0 {
+				part = EvalSuiteLabel(s) + ": " + part
+			}
+			if i == len(c.Points)-1 {
+				part += " (cap)"
+			}
+			parts = append(parts, part)
+		}
+		if c.P50 > 0 {
+			parts = append(parts, "p50 "+evalTokens(c.P50)+" tok")
+		}
+		if c.P90 > 0 {
+			parts = append(parts, "p90 "+evalTokens(c.P90)+" tok")
+		}
+		if c.Unknown > 0 {
+			parts = append(parts, fmt.Sprintf("no usage on %d", c.Unknown))
+		}
+		if c.TimedOut > 0 {
+			parts = append(parts, fmt.Sprintf("%d timed out, in no point", c.TimedOut))
+		}
+		out = append(out, field("", speedLabelW, " · ", parts...)...)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return append(field("Budget", speedLabelW, " · ", "correct within B output tokens, over n"), out...)
 }
 
 // evalText renders the text card of an eval run.
@@ -266,7 +363,7 @@ func evalText(s *tape.RunSummary) string {
 		if suite.Suite == "kogen" && suite.Variant == kogenHealth {
 			continue // printed as the engine-health line
 		}
-		line := evalSuiteLine(suite, labelW)
+		line := evalRowLine(suite, e, labelW)
 		if cost := EvalSuiteCost(suite); cost != "" {
 			line += "  " + cost
 		}
@@ -282,7 +379,13 @@ func evalText(s *tape.RunSummary) string {
 		identitySection(s),
 		figures,
 	}
+	if curve := EvalBudget(e); len(curve) > 0 {
+		sections = append(sections, curve)
+	}
 	tail := evalNotes(e)
+	for _, b := range EvalCapBound(e) {
+		tail = append(tail, wrapMarked("* ", b)...)
+	}
 	for _, q := range EvalQualifiers(e) {
 		tail = append(tail, wrapMarked("! ", q)...)
 	}

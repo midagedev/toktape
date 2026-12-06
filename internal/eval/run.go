@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/midagedev/toktape/internal/budget"
 	"github.com/midagedev/toktape/internal/gpu"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/kogen"
@@ -55,7 +56,8 @@ type Options struct {
 	// reasoning level, any other value a level the server lists.
 	Thinking string
 	// MaxTokens is the cap every request carries, reasoning and answer
-	// together; 0 is DefaultMaxTokens.
+	// together; 0 is auto (AutoCap): the server's context less the longest
+	// prompt, at most CapCeiling.
 	MaxTokens int
 	// Budget is the run's wall limit: no item starts after it, and the items
 	// left are named per suite. An item in flight finishes (RequestTimeout
@@ -63,7 +65,8 @@ type Options struct {
 	Budget time.Duration
 
 	// RequestTimeout is the per-item wall limit: one request's time, and a
-	// request that reaches it is not retried.
+	// request that reaches it is not retried. The item stays in N as not
+	// correct and is counted apart (MetricTimedOut).
 	RequestTimeout       time.Duration
 	TestTimeout          time.Duration
 	MaxConsecutiveErrors int
@@ -88,15 +91,16 @@ type Options struct {
 // Progress is one answered item.
 type Progress struct {
 	Suite string
-	// Done is the items of the suite answered so far, Total its size.
+	// Done is the items of the suite that count in n so far, Total its size.
 	Done, Total int
 	// Correct is the count so far (the plus tests for HumanEval).
 	Correct int
 	Elapsed time.Duration
 	ETA     time.Duration
 	// CapHits and NoAnswer count the suite's items so far that ended on the
-	// token cap and that held reasoning and no answer text.
-	CapHits, NoAnswer int
+	// token cap and that held reasoning and no answer text; TimedOut those
+	// that hit the per-item wall limit (they are in Done, and not correct).
+	CapHits, NoAnswer, TimedOut int
 	// Error is the item's error when it got no answer.
 	Error  string
 	ItemID string
@@ -109,6 +113,11 @@ type ThinkingNotOffError struct{ Word string }
 func (e *ThinkingNotOffError) Error() string {
 	return fmt.Sprintf("the server's chat template says thinking_off is %q: a request cannot turn thinking off here, so the comparison would not be like for like", e.Word)
 }
+
+// ErrNothingAsked is a run that ended before it asked its first item: its
+// budget was spent, or its suites hold no item. It is no server that answered
+// nothing (recorder.ErrAllStreamsFailed), and there is no result to write.
+var ErrNothingAsked = errors.New("no item was asked")
 
 // Stopped is a run that ended before it asked every item. The tape Run
 // returns with it holds the items answered so far.
@@ -147,10 +156,6 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	}
 	if opts.MaxTokens < 0 || opts.Budget < 0 {
 		return nil, fmt.Errorf("max tokens %d and budget %s: use 0 for the default, or a positive value", opts.MaxTokens, opts.Budget)
-	}
-	maxTokens := opts.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = DefaultMaxTokens
 	}
 	suites := opts.Suites
 	if len(suites) == 0 {
@@ -223,6 +228,20 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	if model == "" {
 		model = id.ModelFile
 	}
+	// 0 is auto: the cap fits the server's context (autocap.go). A cap the
+	// user named is used as it is, whatever the server holds.
+	maxTokens := opts.MaxTokens
+	if maxTokens == 0 {
+		cp, err := AutoCap(ctx, client.WithBaseURL(base), model, data)
+		if err != nil {
+			return nil, err
+		}
+		maxTokens = cp.Cap
+		say(cp.Say())
+		if w := cp.Warning(); w != "" {
+			warnings = append(warnings, w)
+		}
+	}
 	a := &asker{
 		http: opts.HTTP, url: strings.TrimRight(base, "/") + "/v1/chat/completions",
 		timeout: opts.RequestTimeout, sleep: opts.Sleep, say: say,
@@ -241,15 +260,21 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		}
 	}
 	finishedAt := opts.Clock.Now()
-	if len(r.recs) == 0 || r.answered == 0 {
-		if stopped != nil && errors.Is(stopped.Cause, context.Canceled) {
+	if r.counted == 0 {
+		// No item is in n: there is no result to write. An item that timed out is
+		// a result (0 of N, counted apart), so it counts; only a run whose every
+		// asked item errored, or that asked none, ends here.
+		switch {
+		case stopped != nil && errors.Is(stopped.Cause, context.Canceled):
 			return nil, context.Canceled
+		case len(r.recs) == 0 && stopped != nil:
+			return nil, fmt.Errorf("%w: the run was stopped (%s) before its first item", ErrNothingAsked, stopped.Reason)
+		case len(r.recs) == 0 && r.budgetCut:
+			return nil, fmt.Errorf("%w: the budget of %s ended the run before its first item", ErrNothingAsked, opts.Budget)
+		case len(r.recs) == 0:
+			return nil, fmt.Errorf("%w: the suites hold no item", ErrNothingAsked)
 		}
-		first := r.firstError
-		if first == "" {
-			first = "no item was asked"
-		}
-		return nil, fmt.Errorf("%w: %s", recorder.ErrAllStreamsFailed, first)
+		return nil, fmt.Errorf("%w: %s", recorder.ErrAllStreamsFailed, r.firstError)
 	}
 
 	sum := &tape.EvalSummary{Temperature: 0, Seed: 0, Thinking: thinking, MaxTokens: maxTokens}
@@ -257,7 +282,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		sum.Sandbox = sb.Kind()
 	}
 	for _, d := range data {
-		sum.Suites = append(sum.Suites, summarise(d, r.recs)...)
+		sum.Suites = append(sum.Suites, summarise(d, r.recs, maxTokens)...)
 	}
 	observe(sum, r.recs)
 	if r.budgetCut {
@@ -383,13 +408,15 @@ func getJSON(ctx context.Context, c *http.Client, url string) (map[string]any, e
 
 // runner holds the state of one run.
 type runner struct {
-	opts       Options
-	asker      *asker
-	model      string
-	sandbox    Sandbox
-	t0         time.Time
-	recs       []tape.EvalRecord
-	answered   int
+	opts    Options
+	asker   *asker
+	model   string
+	sandbox Sandbox
+	t0      time.Time
+	recs    []tape.EvalRecord
+	// counted is the records that are in n: the items that got a reply and
+	// those that timed out (an item that errored is in no n).
+	counted    int
 	firstError string
 	plan       ThinkingPlan
 	maxTokens  int
@@ -402,7 +429,7 @@ type runner struct {
 func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 	n := d.Len()
 	suiteStart := time.Now()
-	done, correct, consecutive, capHits, noAnswer := 0, 0, 0, 0, 0
+	done, correct, consecutive, capHits, noAnswer, timedOut := 0, 0, 0, 0, 0, 0
 	for k := 0; k < n; k++ {
 		if ctx.Err() != nil {
 			return &Stopped{Reason: interrupt.Reason(ctx), Done: len(r.recs), Total: total, Cause: ctx.Err()}
@@ -434,10 +461,19 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 			if r.firstError == "" {
 				r.firstError = rec.Error
 			}
+		} else if TimedOut(rec) {
+			// In N, not correct, counted apart. It is no answer from the server
+			// either, so a run of them is as unusable a server as a run of
+			// errors, and the run stops after the same count; the tape it leaves
+			// holds them.
+			consecutive++
+			done++
+			timedOut++
+			r.counted++
 		} else {
 			consecutive = 0
 			done++
-			r.answered++
+			r.counted++
 			if rec.Scores[primaryKey(d.Suite, rec)] {
 				correct++
 			}
@@ -455,12 +491,17 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 			if k+1 > 0 {
 				eta = time.Duration(float64(el) / float64(k+1) * float64(n-k-1))
 			}
-			r.opts.Progress(Progress{Suite: d.Suite, Done: done, Total: n, Correct: correct, Elapsed: el, ETA: eta, CapHits: capHits, NoAnswer: noAnswer, Error: rec.Error, ItemID: rec.ItemID})
+			r.opts.Progress(Progress{Suite: d.Suite, Done: done, Total: n, Correct: correct, Elapsed: el, ETA: eta, CapHits: capHits, NoAnswer: noAnswer, TimedOut: timedOut, Error: rec.Error, ItemID: rec.ItemID})
 		}
 		if consecutive >= r.opts.MaxConsecutiveErrors {
+			// An item that timed out has no Error: its note says what it was.
+			last := rec.Error
+			if last == "" {
+				last = rec.Detail
+			}
 			return &Stopped{
-				Reason: fmt.Sprintf("%d errors in a row, the server is unusable (last: %s)", consecutive, clipText(rec.Error, 200)),
-				Done:   len(r.recs), Total: total, Cause: errors.New(rec.Error),
+				Reason: fmt.Sprintf("%d errors in a row, the server is unusable (last: %s)", consecutive, clipText(last, 200)),
+				Done:   len(r.recs), Total: total, Cause: errors.New(last),
 			}
 		}
 	}
@@ -486,7 +527,7 @@ func primaryKey(suite string, rec tape.EvalRecord) string {
 }
 
 func (r *runner) record(it string, prompt json.RawMessage, rp reply) tape.EvalRecord {
-	return tape.EvalRecord{
+	rec := tape.EvalRecord{
 		ItemID: it, Request: prompt,
 		Content: rp.content, Reasoning: rp.reasoning,
 		// Reasoning is expected unless thinking was asked off.
@@ -497,12 +538,25 @@ func (r *runner) record(it string, prompt json.RawMessage, rp reply) tape.EvalRe
 		NoAnswer: rp.noAnswer(),
 		SentAt:   rp.sent.Sub(r.t0), Elapsed: rp.answered.Sub(rp.sent),
 	}
+	if rp.timedOut {
+		// FinishReason stays "": it is the server's word, and the server sent
+		// none. The flag is the record's own count, the same name the row sums.
+		rec.Metrics = map[string]float64{MetricTimedOut: 1}
+	}
+	return rec
 }
 
-// stopNote says why a reply that cannot be scored is wrong: it ended on the
-// token cap, or held reasoning and no answer text. "" for any other reply.
+// TimedOut reports whether a record is an item that hit the per-item wall
+// limit and got no reply: in N, scored not correct, counted apart.
+func TimedOut(r tape.EvalRecord) bool { return r.Metrics[MetricTimedOut] > 0 }
+
+// stopNote says why a reply that cannot be scored is wrong: no reply came
+// within the per-item wall limit, it ended on the token cap, or it held
+// reasoning and no answer text. "" for any other reply.
 func stopNote(rp reply, max int) string {
 	switch {
+	case rp.timedOut:
+		return fmt.Sprintf("no answer within the per-item wall limit of %s; counted wrong", rp.wallLimit)
 	case rp.capHit() && rp.noAnswer():
 		return fmt.Sprintf("ended on the %d-token cap inside its reasoning, no answer text; counted wrong", max)
 	case rp.capHit():
@@ -586,13 +640,18 @@ func (r *runner) askCode(ctx context.Context, it HEItem) (tape.EvalRecord, error
 
 // summarise is the per-suite rows of the summary: one row for a suite with one
 // rule, base and plus for HumanEval, the kogen rows for kogen. Every row also
-// carries the suite's cost and outcome counts in Metrics (see suiteCost).
-func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
+// carries the suite's cost and outcome counts in Metrics (see suiteCost) and
+// its budget curve up to cap (see withBudget).
+func summarise(d *Dataset, recs []tape.EvalRecord, cap int) []tape.EvalSuiteSummary {
 	if countSuite(recs, d.Suite) == 0 {
 		return nil // a run that stopped before this suite has no row for it
 	}
 	if d.Suite == SuiteKogen {
-		return summariseKogen(d, recs)
+		rows := summariseKogen(d, recs)
+		for i := range rows {
+			withBudget(&rows[i], recs, cap)
+		}
+		return rows
 	}
 	variants := []string{""}
 	if d.Suite == SuiteHumanEval {
@@ -626,6 +685,7 @@ func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
 		}
 		s.WilsonLo, s.WilsonHi = Wilson(s.Correct, s.N)
 		s.Metrics = copyMetrics(cost)
+		withBudget(&s, mine, cap)
 		out = append(out, s)
 	}
 	return out
@@ -636,6 +696,7 @@ func summarise(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary {
 const (
 	MetricCapHits      = "cap_hits"             // items that ended on the token cap
 	MetricNoAnswer     = "no_answer"            // items with reasoning and no answer text
+	MetricTimedOut     = budget.MetricTimedOut  // items that hit the per-item wall limit and got no reply
 	MetricMedianTokens = "median_output_tokens" // median completion tokens per item that reported usage
 	MetricMedianWall   = "median_wall_s"        // median seconds per item
 	MetricNotRun       = "not_run"              // items of the suite the run did not ask
@@ -668,6 +729,12 @@ func suiteCost(recs []tape.EvalRecord, planned int) map[string]float64 {
 		if r.NoAnswer {
 			m[MetricNoAnswer]++
 		}
+		if TimedOut(r) {
+			// Its wall is the limit it ran into: a lower bound, kept in the
+			// median wall so the cost is not read as lower than it was. It has
+			// no token count.
+			m[MetricTimedOut]++
+		}
 		if r.CompletionTokens > 0 {
 			tokens = append(tokens, float64(r.CompletionTokens))
 		}
@@ -675,6 +742,7 @@ func suiteCost(recs []tape.EvalRecord, planned int) map[string]float64 {
 	}
 	m[MetricCapHits] += 0
 	m[MetricNoAnswer] += 0
+	m[MetricTimedOut] += 0
 	if len(tokens) > 0 {
 		m[MetricMedianTokens] = median(tokens)
 	}

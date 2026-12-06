@@ -17,10 +17,15 @@ import (
 // whose plain case passes and whose templated case fails points at the chat
 // template or the server's parser, not at the model.
 //
-// `toktape eval` runs task suites (multiple choice, code, tool calls, long
-// context) at temperature 0 with thinking off, and scores each item by a
-// deterministic rule. Its figures are accuracies with their Wilson 95 %
-// interval, never a single number without one.
+// `toktape eval` runs task suites at temperature 0 and scores each item by a
+// deterministic rule: multiple choice (KMMLU, MMLU-Pro), code (HumanEval and
+// HumanEval+), Korean generation (kogen), and the agent coding suite's
+// tool-using episodes (internal/agent, written to an eval tape by its smoke).
+// By default no thinking switch is sent, so a run measures the model as the
+// server serves it; EvalSummary.Thinking says which mode was asked and
+// EvalSummary.MaxTokens the cap on every request, which fits the server's
+// context unless the user named one. Its figures are accuracies with their
+// Wilson 95 % interval, never a single number without one.
 //
 // Neither is a token stream: Requests stays empty, and every reader that
 // reads tokens branches on HasTokenStream first, as it does for a decision

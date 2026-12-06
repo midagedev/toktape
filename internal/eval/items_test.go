@@ -76,7 +76,7 @@ func TestDatasetLimitKeepsTheFirstItems(t *testing.T) {
 
 func TestSummariseHasNoRowForASuiteThatWasNotReached(t *testing.T) {
 	d := &Dataset{Suite: SuiteHumanEval}
-	if rows := summarise(d, nil); rows != nil {
+	if rows := summarise(d, nil, 0); rows != nil {
 		t.Errorf("rows %+v", rows)
 	}
 }

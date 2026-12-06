@@ -569,7 +569,7 @@ func TestEvalHangupKeepsTheFinishedItems(t *testing.T) {
 	hermetic(t)
 	survivingSignals(t)
 	const k = 3
-	srv, asked, cancelled := signalServerWith(t, k, syscall.SIGHUP)
+	srv, asked, held := signalServerWith(t, k, syscall.SIGHUP)
 	out := t.TempDir()
 
 	var stdout, stderr bytes.Buffer
@@ -591,7 +591,7 @@ func TestEvalHangupKeepsTheFinishedItems(t *testing.T) {
 	if got := asked.Load(); got != k+1 {
 		t.Errorf("%d chat requests reached the server, want %d", got, k+1)
 	}
-	if !cancelled.Load() {
+	if !held.Cancelled(t) {
 		t.Error("the request in flight was not cancelled")
 	}
 }

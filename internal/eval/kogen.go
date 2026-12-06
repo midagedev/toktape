@@ -21,6 +21,17 @@ func (r *runner) askKogen(ctx context.Context, it kogen.Item) (tape.EvalRecord, 
 	}
 	rec := r.record(it.ID, body, rp)
 	rec.Family = it.Family
+	if rp.timedOut {
+		// No reply to score: every scorer the item has is wrong, health too (a
+		// reply that never came is not a healthy one), and none of a reply's
+		// measures enter the rows' means.
+		rec.Scores = map[string]bool{}
+		for name := range kogen.Score(it, "", "").Scores {
+			rec.Scores[name] = false
+		}
+		rec.Detail = it.Family + ": " + stopNote(rp, r.maxTokens)
+		return rec, nil
+	}
 	res := kogen.Score(it, rp.answer, rp.finishReason)
 	rec.Scores, rec.Metrics, rec.Detail = res.Scores, res.Metrics, res.Detail
 	if note := stopNote(rp, r.maxTokens); note != "" {
@@ -54,6 +65,7 @@ func summariseKogen(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary 
 	row := func(family, variant string, pick func(tape.EvalRecord) (bool, bool)) tape.EvalSuiteSummary {
 		s := tape.EvalSuiteSummary{Suite: SuiteKogen, Variant: variant, Family: family, DataRevision: d.Revision, DataSHA256: d.SHA256}
 		sums := map[string]float64{}
+		answered := 0 // the items of the row that got a reply: the denominator of its means
 		var sel []tape.EvalRecord
 		for _, r := range mine {
 			if family != "" && r.Family != family {
@@ -71,19 +83,32 @@ func summariseKogen(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary 
 			if !counted {
 				continue
 			}
+			// An item that timed out has no reply (ttfix, 2026-12-07). The score
+			// rows (the all row and the families) keep it in n, not correct; a
+			// verdict row (stay, clean, health) is a verdict every REPLY gets, so
+			// it has none for this item and does not count it. It is in the
+			// timed_out count either way, and it adds nothing to a mean.
+			if TimedOut(r) && variant != "" {
+				continue
+			}
 			s.N++
 			if ok {
 				s.Correct++
 			}
+			if TimedOut(r) {
+				continue
+			}
+			answered++
 			for k, v := range r.Metrics {
 				sums[k] += v
 			}
 		}
 		s.WilsonLo, s.WilsonHi = Wilson(s.Correct, s.N)
 		s.Metrics = map[string]float64{}
-		if s.N > 0 {
+		// The means are over the items that have the measure: the answered ones.
+		if answered > 0 {
 			for k, v := range sums {
-				s.Metrics[k] = v / float64(s.N)
+				s.Metrics[k] = v / float64(answered)
 			}
 		}
 		planned := len(sel)
@@ -117,7 +142,7 @@ func summariseKogen(d *Dataset, recs []tape.EvalRecord) []tape.EvalSuiteSummary 
 	// reply and apart for the stay family.
 	all := &out[0]
 	for _, r := range mine {
-		if r.Error != "" || r.Metrics == nil {
+		if r.Error != "" || r.Metrics == nil || TimedOut(r) {
 			continue
 		}
 		all.Metrics[MetricReplies]++

@@ -92,12 +92,14 @@ func TestEvalRecordsAnEvalTapeAndPrintsTheCard(t *testing.T) {
 	if row := tp.Summary.Eval.Suites[0]; row.N != 3 || row.Correct != 3 {
 		t.Errorf("row %+v", row)
 	}
-	for _, want := range []string{"kmmlu", "100.0 % [43.9, 100.0] n=3", "thinking default", "Observed      reasoning on 0 of 3 items", "Cap           16,384 tokens", filepath.Base(path)} {
+	// 2026-12-07: the default cap is auto, and this server reports no context,
+	// so it is the ceiling (it was a fixed 16,384).
+	for _, want := range []string{"kmmlu", "100.0 % [43.9, 100.0] n=3", "thinking default", "Observed      reasoning on 0 of 3 items", "Cap           65,536 tokens", filepath.Base(path)} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
-	if !strings.Contains(stderr, "kmmlu 3/3 correct=3 capped=0 no_answer=0 elapsed_s=") || !strings.Contains(stderr, "eta_s=") {
+	if !strings.Contains(stderr, "kmmlu 3/3 correct=3 capped=0 no_answer=0 timed_out=0 elapsed_s=") || !strings.Contains(stderr, "eta_s=") {
 		t.Errorf("the progress line:\n%s", stderr)
 	}
 	// the ledger is not touched: an eval run is no token run

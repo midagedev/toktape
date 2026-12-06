@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/midagedev/toktape/internal/card"
+	"github.com/midagedev/toktape/internal/eval"
 	"github.com/midagedev/toktape/internal/ledger"
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -179,6 +180,9 @@ func formatList(fs []outputFormat) string {
 // re-prints it. png is not here: it is a file rather than text, and only card
 // writes one on request.
 func renderRun(tp *tape.Tape, f outputFormat) (string, error) {
+	// An eval tape from before the budget curve gets the one its records
+	// hold, up to its own cap (2026-12-07); the file is not rewritten.
+	eval.FillBudget(tp)
 	s := &tp.Summary
 	switch f {
 	case outputDefault:

@@ -38,11 +38,11 @@ func TestEvalSuiteLines(t *testing.T) {
 		"humaneval   96.3 % [92.2, 98.3] n=164",
 		"humaneval+  92.1 % [86.9, 95.3] n=164",
 	} {
-		if got := EvalSuiteLine(s.Eval.Suites[i]); got != want {
+		if got := EvalSuiteLine(s.Eval.Suites[i], s.Eval); got != want {
 			t.Errorf("line %d = %q, want %q", i, got, want)
 		}
 	}
-	if got := EvalSuiteLine(tape.EvalSuiteSummary{Suite: "kmmlu"}); got != "kmmlu       ?  n=0" {
+	if got := EvalSuiteLine(tape.EvalSuiteSummary{Suite: "kmmlu"}, s.Eval); got != "kmmlu       ?  n=0" {
 		t.Errorf("a suite with no answered item has no figure: %q", got)
 	}
 }

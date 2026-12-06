@@ -25,8 +25,7 @@ import (
 //     other;
 //   - a level sends `reasoning_effort: "<level>"` and nothing else.
 //
-// The token cap covers reasoning and answer together (DefaultMaxTokens).
-const DefaultMaxTokens = 16384
+// The token cap covers reasoning and answer together (see AutoCap).
 
 // retrySleeps are the waits between tries of one request that failed in
 // transport or with 429, 502, 503 or 504; any other status ends the item.
@@ -99,7 +98,9 @@ func RequestBodyFor(model, prompt string, maxTokens int, plan ThinkingPlan) json
 }
 
 // itemError is a request that did not give an answer: recorded as an error
-// record, not as a wrong answer.
+// record, not as a wrong answer. A request that hit the per-item wall limit is
+// not one: the model was asked and gave none in the time it was allowed, which
+// is a wrong answer for the item (reply.timedOut).
 type itemError struct{ msg string }
 
 func (e *itemError) Error() string { return e.msg }
@@ -122,6 +123,11 @@ type reply struct {
 	thinkLeak       bool
 	sent, answered  time.Time
 	attempts        int
+	// timedOut is true for the request that hit the per-item wall limit
+	// (wallLimit): no reply came, so every text and count above is empty. It
+	// is a result, not an error: the item stays in N as not correct.
+	timedOut  bool
+	wallLimit time.Duration
 }
 
 // noAnswer is true when the reply held reasoning and no answer text.
@@ -203,8 +209,12 @@ func (a *asker) post(ctx context.Context, body []byte) (reply, error) {
 			return reply{}, stoppedBy(ctx, err)
 		case wallHit:
 			// The per-item wall limit is the bound that matters for a model
-			// that reasons: a retry would only spend it again.
-			return reply{}, &itemError{fmt.Sprintf("no answer within the per-item wall limit of %s", a.timeout)}
+			// that reasons: a retry would only spend it again. The item stays in
+			// N as not correct (2026-12-07; as an error it left N, and the score
+			// rose by the hardest items). A model that thinks past the limit and
+			// a server that hangs look the same from here: a run of them is
+			// stopped as unusable (MaxConsecutiveErrors), a lone one is wrong.
+			return reply{sent: sent, answered: answered, attempts: attempt + 1, timedOut: true, wallLimit: a.timeout}, nil
 		case err != nil:
 			last = err.Error()
 		case status == http.StatusTooManyRequests || status == http.StatusBadGateway ||

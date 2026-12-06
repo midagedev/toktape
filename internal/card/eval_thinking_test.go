@@ -119,6 +119,10 @@ func evalKogenExample() *tape.RunSummary {
 		lo, hi := wilson(ok, n)
 		return tape.EvalSuiteSummary{Suite: "kogen", Family: family, Variant: variant, DataSHA256: h, N: n, Correct: ok, WilsonLo: lo, WilsonHi: hi, Metrics: m}
 	}
+	// 2026-12-07: the one cut item is the stay family's. Before, every row
+	// said cap_hits 1 (one per family row, four over ten-item rows), a figure
+	// the run could not have written; with the cap-bound rule it would have
+	// marked four rows for one cut item.
 	cost := func(extra map[string]float64) map[string]float64 {
 		m := map[string]float64{"cap_hits": 1, "no_answer": 0, "median_output_tokens": 1500, "median_wall_s": 38}
 		for k, v := range extra {
@@ -126,12 +130,13 @@ func evalKogenExample() *tape.RunSummary {
 		}
 		return m
 	}
+	none := map[string]float64{"cap_hits": 0}
 	s.Eval.Suites = []tape.EvalSuiteSummary{
 		row("", "", 40, 28, cost(map[string]float64{"replies": 40, "replies_stay": 10, "leak_replies": 5, "leak_replies_stay": 2, "leak_runs_total": 7})),
 		row("stay", "", 10, 9, cost(nil)),
-		row("follow", "", 10, 6, cost(nil)),
-		row("facts", "", 10, 7, cost(nil)),
-		row("clean", "", 10, 6, cost(nil)),
+		row("follow", "", 10, 6, cost(none)),
+		row("facts", "", 10, 7, cost(none)),
+		row("clean", "", 10, 6, cost(none)),
 		row("", "stay", 40, 36, cost(nil)),
 		row("", "clean", 40, 33, cost(nil)),
 		row("", "health", 40, 40, map[string]float64{"byte_faults": 0}),

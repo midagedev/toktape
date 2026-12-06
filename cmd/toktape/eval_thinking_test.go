@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/midagedev/toktape/internal/eval"
 	"github.com/midagedev/toktape/internal/kogen"
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -76,7 +77,7 @@ func TestEvalThinkingModesSendTheirOwnRequestBodies(t *testing.T) {
 		b := bodies()[0]
 		eff, has := b["reasoning_effort"]
 		_, kw := b["chat_template_kwargs"]
-		if has != (c.effort != nil) || (has && eff != c.effort) || kw != c.kwargs || b["max_tokens"] != float64(16384) {
+		if has != (c.effort != nil) || (has && eff != c.effort) || kw != c.kwargs || b["max_tokens"] != float64(eval.CapCeiling) { // auto since 2026-12-07; this server reports no context
 			t.Errorf("%s: body %v", c.mode, b)
 		}
 		raw, _ := json.Marshal(b)
@@ -124,13 +125,17 @@ func TestEvalReasoningRunPrintsWhatWasObserved(t *testing.T) {
 		return chatJSON("D", "", "stop", 1, 0)
 	})
 	out := t.TempDir()
-	code, stdout, stderr := exec(t, "eval", "--url", srv.URL, "--suites", "kmmlu", "--data-dir", evalData(t), "--out", out)
+	// the cap is named: the fake server's cut reply carries 16384 tokens
+	code, stdout, stderr := exec(t, "eval", "--url", srv.URL, "--suites", "kmmlu", "--data-dir", evalData(t), "--out", out, "--max-tokens", "16384")
 	if code != exitOK {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
 	for _, want := range []string{
 		"reasoning on 2 of 3 items, 100 % of output tokens",
-		"! kmmlu: 1 ended on the 16,384-token cap and count as wrong",
+		// 2026-12-07: one cut item of three is cap-bound (5 % of n or more), so the
+		// card says it in the cap-bound line, and the plain "ended on the cap" line
+		// of the same suite goes
+		"* kmmlu: cap-bound: 1 of 3 items hit the cap (max_tokens 16384)",
 		"! kmmlu: 1 had reasoning and no answer text and count as wrong",
 		"med 900 tok",
 	} {
@@ -138,7 +143,7 @@ func TestEvalReasoningRunPrintsWhatWasObserved(t *testing.T) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
-	if !strings.Contains(stderr, "capped=1 no_answer=1") {
+	if !strings.Contains(stderr, "capped=1 no_answer=1 timed_out=0") {
 		t.Errorf("progress:\n%s", stderr)
 	}
 }

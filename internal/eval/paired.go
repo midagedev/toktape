@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/midagedev/toktape/internal/budget"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -15,6 +16,13 @@ type PairedRow struct {
 	AccA, AccB                     float64 // percent
 	Diff                           float64 // percent, A minus B
 	P                              float64 // McNemar exact, two-sided
+	// Budget is the common budget in output tokens the row was paired at (an
+	// item right only when correct and finished within it); 0 is the headline.
+	Budget int
+	// Unplaced is the items both tapes answered that were left out of the pair
+	// at the common budget, because one tape's standing for them is not known
+	// (see budgetVerdicts); they are in neither N, nor any other count.
+	Unplaced int
 }
 
 // PairedMismatchError is two tapes whose suite was asked of different items.
@@ -80,11 +88,125 @@ func suiteSHA(tp *tape.Tape, suite string) string {
 	return ""
 }
 
+// PairedOptions are the choices of a paired comparison.
+type PairedOptions struct {
+	// AllowCapBound pairs a cap-bound row at the common budget instead of
+	// refusing it.
+	AllowCapBound bool
+}
+
+// CapBoundRow is one headline row a comparison refused: which tape, which
+// suite, and the verdict that made it cap-bound.
+type CapBoundRow struct {
+	Tape  string // "first" or "second"
+	Suite string
+	Bound budget.Bound
+}
+
+// CapBoundError is a pair with a cap-bound row (2026-12-07). The headline of
+// a cap-bound row ranks how long a model thinks against a cap, so two of
+// them, or one of them against a row that is not, are not a comparison of
+// how well the models answer.
+type CapBoundError struct {
+	Rows []CapBoundRow
+	// Common is the budget the pair can be compared at, the smaller of the
+	// two caps; 0 when a tape recorded none.
+	Common int
+}
+
+func (e *CapBoundError) Error() string {
+	var parts []string
+	for _, r := range e.Rows {
+		parts = append(parts, fmt.Sprintf("%s in the %s tape (%s)", r.Suite, r.Tape, r.Bound.Line()))
+	}
+	msg := "a cap-bound row is not paired by its headline score: " + strings.Join(parts, "; ") +
+		"; its score ranks how long the model thinks against the cap, not how well it answers"
+	if e.Common > 0 {
+		return msg + fmt.Sprintf("; rerun with a larger --max-tokens, or pass --allow-cap-bound to compare at the common budget of %d output tokens", e.Common)
+	}
+	return msg + "; rerun with a larger --max-tokens"
+}
+
+// commonBudget is the largest budget both tapes can speak for: the smaller of
+// their caps. 0 when either recorded none.
+func commonBudget(a, b *tape.Tape) int {
+	ca, cb := TapeCap(a), TapeCap(b)
+	if ca <= 0 || cb <= 0 {
+		return 0
+	}
+	return min(ca, cb)
+}
+
+// headlineRow is the summary row a suite's score is read from: the plus tests
+// for HumanEval, kogen's row over every item, the suite's one row otherwise.
+func headlineRow(tp *tape.Tape, suite string) (tape.EvalSuiteSummary, bool) {
+	for _, s := range tp.Summary.Eval.Suites {
+		if s.Suite == suite && s.Family == "" && s.Variant == primaryVariant(suite) {
+			return s, true
+		}
+	}
+	return tape.EvalSuiteSummary{}, false
+}
+
+// budgetVerdicts is verdicts at a budget: an item is right when it is correct
+// and finished within b output tokens (budget.Item.Within), by the cap of the
+// run that asked it. unplaced holds the items whose standing at b is not known
+// (budget.Item.Placed): correct, finished, and no length reported, in a run
+// whose cap is above b.
+//
+// Rule for a pair (ttfix, 2026-12-07): an item of unknown length counts at a
+// budget only when it finished and the budget is at least its run's cap. At the
+// common budget, which is the smaller of the two caps, the tape with the smaller
+// cap is at its own cap, so its unknown-length items count by the headline. The
+// tape with the larger cap is under its cap, so a correct unknown-length item
+// there may or may not have fit: PairedWith leaves it out of the pair on both
+// sides and counts it, and does not score it wrong on one side only.
+func budgetVerdicts(tp *tape.Tape, suite string, b int) (verdicts, unplaced map[string]bool) {
+	verdicts, unplaced = map[string]bool{}, map[string]bool{}
+	cap := TapeCap(tp)
+	for _, r := range tp.Evals {
+		if r.Suite != suite || r.Error != "" {
+			continue
+		}
+		it := budget.Item{Correct: r.Scores[primaryKey(suite, r)], Capped: r.FinishReason == "length", TimedOut: TimedOut(r), Tokens: r.CompletionTokens}
+		verdicts[r.ItemID] = it.Within(b, cap)
+		if !it.Placed(b, cap) {
+			unplaced[r.ItemID] = true
+		}
+	}
+	return verdicts, unplaced
+}
+
+// leaveOut removes from both verdict maps every item that is unplaced in
+// either tape, and returns how many of them both tapes had.
+func leaveOut(va, vb, ua, ub map[string]bool) int {
+	left := 0
+	for _, u := range []map[string]bool{ua, ub} {
+		for id := range u {
+			_, inA := va[id]
+			_, inB := vb[id]
+			if inA && inB {
+				left++
+			}
+			delete(va, id)
+			delete(vb, id)
+		}
+	}
+	return left
+}
+
 // Paired runs McNemar's exact test per suite on the items both tapes
 // answered. Two accuracies over the same questions are judged by the items
 // the runs disagree on, not by two overlapping intervals. It refuses a tape
-// that is not an eval tape and a suite whose items differ (DataSHA256).
-func Paired(a, b *tape.Tape) ([]PairedRow, error) {
+// that is not an eval tape, a suite whose items differ (DataSHA256), two
+// thinking modes, and a cap-bound row (CapBoundError).
+func Paired(a, b *tape.Tape) ([]PairedRow, error) { return PairedWith(a, b, PairedOptions{}) }
+
+// PairedWith is Paired with options. With AllowCapBound and a cap-bound row
+// in the pair, every suite is paired at the common budget instead of by its
+// headline: the two runs' caps differ, and a score at a budget only one of
+// them could reach is no comparison.
+func PairedWith(a, b *tape.Tape, opts PairedOptions) ([]PairedRow, error) {
 	for i, tp := range []*tape.Tape{a, b} {
 		if !tp.Summary.IsEval() {
 			return nil, fmt.Errorf("the %s tape is not an eval tape (mode %q)", []string{"first", "second"}[i], tp.Summary.Mode)
@@ -93,7 +215,7 @@ func Paired(a, b *tape.Tape) ([]PairedRow, error) {
 	if ta, tb := ThinkingModeOf(ThinkingLabel(a.Summary.Eval)), ThinkingModeOf(ThinkingLabel(b.Summary.Eval)); ta != tb {
 		return nil, &PairedThinkingError{A: ThinkingLabel(a.Summary.Eval), B: ThinkingLabel(b.Summary.Eval)}
 	}
-	var rows []PairedRow
+	var shared []string
 	for _, suite := range AllSuites {
 		sa, sb := suiteSHA(a, suite), suiteSHA(b, suite)
 		if sa == "" || sb == "" {
@@ -102,7 +224,41 @@ func Paired(a, b *tape.Tape) ([]PairedRow, error) {
 		if sa != sb {
 			return nil, &PairedMismatchError{Suite: suite, A: sa, B: sb}
 		}
-		if r, ok := PairedRowOf(suite, verdicts(a, suite), verdicts(b, suite)); ok {
+		shared = append(shared, suite)
+	}
+	var bound []CapBoundRow
+	for _, suite := range shared {
+		for i, tp := range []*tape.Tape{a, b} {
+			row, ok := headlineRow(tp, suite)
+			if !ok {
+				continue
+			}
+			if bd := budget.OfRow(row, tp.Summary.Eval); bd.Is() {
+				bound = append(bound, CapBoundRow{Tape: []string{"first", "second"}[i], Suite: suite, Bound: bd})
+			}
+		}
+	}
+	common := 0
+	if len(bound) > 0 {
+		if !opts.AllowCapBound {
+			return nil, &CapBoundError{Rows: bound, Common: commonBudget(a, b)}
+		}
+		if common = commonBudget(a, b); common == 0 {
+			return nil, fmt.Errorf("--allow-cap-bound pairs at the common budget of the two caps, and a tape recorded no cap")
+		}
+	}
+	var rows []PairedRow
+	for _, suite := range shared {
+		va, vb := verdicts(a, suite), verdicts(b, suite)
+		left := 0
+		if common > 0 {
+			var ua, ub map[string]bool
+			va, ua = budgetVerdicts(a, suite, common)
+			vb, ub = budgetVerdicts(b, suite, common)
+			left = leaveOut(va, vb, ua, ub)
+		}
+		if r, ok := PairedRowOf(suite, va, vb); ok {
+			r.Budget, r.Unplaced = common, left
 			rows = append(rows, r)
 		}
 	}
@@ -115,7 +271,11 @@ func Paired(a, b *tape.Tape) ([]PairedRow, error) {
 // PairedTable is summary.py's paired table.
 func PairedTable(labelA, labelB string, rows []PairedRow) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Paired, %s (A) against %s (B), items both answered; McNemar exact two-sided p.\n\n", labelA, labelB)
+	if len(rows) > 0 && rows[0].Budget > 0 {
+		fmt.Fprintf(&b, "Paired, %s (A) against %s (B), items both answered, at the common budget of %d output tokens: an item is right only when it is correct and finished within the budget. The headline scores are not compared, because a row is cap-bound. McNemar exact two-sided p.\n\n", labelA, labelB, rows[0].Budget)
+	} else {
+		fmt.Fprintf(&b, "Paired, %s (A) against %s (B), items both answered; McNemar exact two-sided p.\n\n", labelA, labelB)
+	}
 	b.WriteString("| task | n | both | only A | only B | neither | acc A | acc B | A - B | McNemar p |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
 	for i, r := range rows {
@@ -123,6 +283,15 @@ func PairedTable(labelA, labelB string, rows []PairedRow) string {
 		if i < len(rows)-1 {
 			b.WriteByte('\n')
 		}
+	}
+	var left []string
+	for _, r := range rows {
+		if r.Unplaced > 0 {
+			left = append(left, fmt.Sprintf("%s %d", r.Suite, r.Unplaced))
+		}
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(&b, "\n\nLeft out of the pair, by suite: %s. These items are correct in the tape with the larger cap, which reported no output length for them, so whether they fit the common budget is not known; they are dropped from both tapes, not scored wrong on one side.", strings.Join(left, ", "))
 	}
 	return b.String()
 }

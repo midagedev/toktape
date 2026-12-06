@@ -105,7 +105,9 @@ func signalKeepsTheFinishedEpisodes(t *testing.T, sig syscall.Signal, name strin
 	defer srv.Close()
 
 	path := filepath.Join(t.TempDir(), "a"+tape.Ext)
-	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path,
+	// An explicit cap: these servers answer every path as a chat request and
+	// count them, and the default cap reads /props first (autocap_test.go).
+	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path, "--max-tokens", "4096",
 		"--tasks", strings.Join(tasks, ","), "--work-root", t.TempDir())
 	cmd.Env = append(os.Environ(), "AGENTSMOKE_AS_MAIN=1")
 	var stdout, stderr bytes.Buffer
@@ -190,7 +192,9 @@ func TestBrokenStdoutKeepsTheFinishedEpisodes(t *testing.T) {
 	defer srv.Close()
 
 	path := filepath.Join(t.TempDir(), "a"+tape.Ext)
-	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path,
+	// An explicit cap: these servers answer every path as a chat request and
+	// count them, and the default cap reads /props first (autocap_test.go).
+	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path, "--max-tokens", "4096",
 		"--tasks", strings.Join(tasks, ","), "--work-root", t.TempDir())
 	cmd.Env = append(os.Environ(), "AGENTSMOKE_AS_MAIN=1")
 	var stderr bytes.Buffer

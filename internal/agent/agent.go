@@ -24,8 +24,21 @@ import (
 // not be zeroed by a cap that is smaller than its reasoning (thinking standard
 // 6: the cap covers reasoning plus answer, and the bound that matters is time).
 const (
-	DefaultMaxTokens = 16384
-	checkerTimeout   = 120 * time.Second
+	// DefaultMaxTokens is the per-turn cap of a Config that names none: the
+	// ceiling `toktape eval` fits its cap under (eval.CapCeiling, 65,536;
+	// 2026-12-07, it was a fixed 16,384). This package does not import eval,
+	// so agentsmoke's test pins the two equal. The smoke does not use it as
+	// it is: it fits the cap to the server's context with eval.AutoCapFor.
+	DefaultMaxTokens = 65536
+	// ConversationGrowth is the room an episode's conversation grows into
+	// past its first request (replies and tool results), which a per-turn
+	// cap fitted to a server's context must leave free. PIN(2026-12-07): the
+	// largest growth measured, 19,857 tokens over 17 turns, in the three agent
+	// tapes of 2026-11-26 (36 episodes, 12 of each of ernie55, hy4 and v41:
+	// last turn's prompt tokens less the first's), rounded up to 20 * 1024.
+	// A sample, not a bound: one read_file may return 64 KiB.
+	ConversationGrowth = 20 * 1024
+	checkerTimeout     = 120 * time.Second
 	// repeatCap is how many identical calls in a row end an episode.
 	repeatCap = 3
 )

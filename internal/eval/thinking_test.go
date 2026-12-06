@@ -35,11 +35,15 @@ func chatReply(content, reasoning, finish string, completion int, reasoningToken
 
 func intp(n int) *int { return &n }
 
-// defaultOpts is baseOpts with no thinking option and no cap: what a plain
-// `toktape eval` sends.
+// defaultOpts is baseOpts with no thinking option and the 16384-token cap
+// these tests were written under. Since 2026-12-07 a plain `toktape eval` has
+// no fixed cap (it is auto, autocap_test.go); the tests below that pin a
+// request's or a record's cap name 16384 explicitly instead of leaning on a
+// default that moved, and TestDefaultModeSendsNoThinkingSwitch pins the auto
+// default itself.
 func defaultOpts(t *testing.T, s *stub, dir string) Options {
 	o := baseOpts(t, s, dir)
-	o.Thinking, o.MaxTokens = "", 0
+	o.Thinking, o.MaxTokens = "", 16384
 	return o
 }
 
@@ -48,7 +52,12 @@ func defaultOpts(t *testing.T, s *stub, dir string) Options {
 func TestDefaultModeSendsNoThinkingSwitch(t *testing.T) {
 	// a template that cannot turn thinking off is no obstacle: nothing is turned off
 	s := newStub(t, `{"thinking_off":"neither"}`, byQuestion(map[string]string{"q1": "B"}))
-	tp, err := Run(context.Background(), defaultOpts(t, s, tinyDir(t)))
+	// no cap named: auto. This stub's /props reports no context, so auto is
+	// the ceiling (2026-12-07: the default was 16384 before; FAIL-first in
+	// autocap_test.go, where the old default fails the context-bound cases).
+	opts := defaultOpts(t, s, tinyDir(t))
+	opts.MaxTokens = 0
+	tp, err := Run(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,15 +67,15 @@ func TestDefaultModeSendsNoThinkingSwitch(t *testing.T) {
 				t.Errorf("request %d carries %s: %v", i, bad, b)
 			}
 		}
-		if b["max_tokens"] != float64(DefaultMaxTokens) || DefaultMaxTokens != 16384 {
+		if b["max_tokens"] != float64(CapCeiling) {
 			t.Errorf("request %d max_tokens %v", i, b["max_tokens"])
 		}
 	}
 	e := tp.Summary.Eval
-	if e.Thinking != tape.ThinkingDefault || e.MaxTokens != 16384 {
+	if e.Thinking != tape.ThinkingDefault || e.MaxTokens != CapCeiling {
 		t.Errorf("summary thinking %q max_tokens %d", e.Thinking, e.MaxTokens)
 	}
-	if want := RequestBodyFor("stub-model.gguf", KMMLUPrompt(MCItem{Question: "q1", Options: []string{"w", "x", "y", "z"}}), 16384, ThinkingPlan{}); string(tp.Evals[0].Request) != string(want) {
+	if want := RequestBodyFor("stub-model.gguf", KMMLUPrompt(MCItem{Question: "q1", Options: []string{"w", "x", "y", "z"}}), CapCeiling, ThinkingPlan{}); string(tp.Evals[0].Request) != string(want) {
 		t.Errorf("record 0 request\n got %s\nwant %s", tp.Evals[0].Request, want)
 	}
 	if strings.Contains(string(want0(t)), "reasoning_effort") {
@@ -339,9 +348,14 @@ func TestAnItemPastTheWallLimitIsNotRetried(t *testing.T) {
 	var slept []time.Duration
 	a := askerFor(srv, &slept)
 	a.timeout = 40 * time.Millisecond
-	_, err := a.post(context.Background(), []byte(`{}`))
-	if !isItemError(err) || !strings.Contains(err.Error(), "per-item wall limit of 40ms") || calls.Load() != 1 || len(slept) != 0 {
-		t.Errorf("err %v, %d calls, waits %v", err, calls.Load(), slept)
+	rp, err := a.post(context.Background(), []byte(`{}`))
+	// The wall hit is a result, not an item error (2026-12-07): the item stays
+	// in N as not correct, and carries the time it ran.
+	if err != nil || !rp.timedOut || rp.wallLimit != 40*time.Millisecond || calls.Load() != 1 || len(slept) != 0 {
+		t.Errorf("reply %+v err %v, %d calls, waits %v", rp, err, calls.Load(), slept)
+	}
+	if rp.answered.Sub(rp.sent) < 30*time.Millisecond || rp.content != "" || rp.completionTokens != 0 || rp.finishReason != "" {
+		t.Errorf("a timed-out reply holds only its wall: %+v", rp)
 	}
 }
 

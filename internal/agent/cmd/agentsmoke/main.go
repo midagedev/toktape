@@ -15,11 +15,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/midagedev/toktape/internal/agent"
 	"github.com/midagedev/toktape/internal/eval"
 	"github.com/midagedev/toktape/internal/interrupt"
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -68,26 +71,26 @@ func (e stoppedError) Error() string { return e.msg }
 
 func run(ctx context.Context, w io.Writer) error {
 	var (
-		baseURL   = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
-		model     = flag.String("model", "", "the model name to send")
-		apiKey    = flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "bearer token, if the server wants one")
-		trials    = flag.Int("trials", 1, "episodes per task (trials differ by request seed; at temperature 0 a server may still return the same reply)")
-		temp      = flag.Float64("temperature", 0, "sampling temperature")
-		seed      = flag.Int("seed", 0, "request seed of trial 0; trial n sends seed+n")
-		fixture   = flag.Uint64("fixture-seed", 0, "seed that generates the tasks' fixtures")
-		tasksFlag = flag.String("tasks", "all", "task ids, families, or upper (rungs 2-4) / floor (rungs 0-1), comma separated")
-		maxTurns  = flag.Int("max-turns", 0, "override every task's turn cap (0: the task's own)")
-		wall      = flag.Duration("wall", 0, "override every task's wall cap per episode; a turn in flight is cancelled at it (0: the task's own)")
-		budget    = flag.Duration("budget", 0, "wall budget of the whole run: no episode starts after it, and the tasks left out are printed by family (0: none)")
-		maxTokens = flag.Int("max-tokens", agent.DefaultMaxTokens, "max_tokens per turn, reasoning plus answer")
-		thinking  = flag.String("thinking", "default", "default (send no switch), off, a level the server lists in /props, or max (its highest level)")
-		out       = flag.String("out", "", "write the tape here")
-		summary   = flag.String("summary", "", "reprint the summary of this tape under the current outcome rules and exit")
-		sandbox   = flag.String("sandbox", "auto", "auto, container or userns")
-		image     = flag.String("image", agent.DefaultImage, "container image (python3 and coreutils)")
-		workRoot  = flag.String("work-root", "", "where episodes live; must be under $HOME for a container VM")
-		list      = flag.Bool("list", false, "list the tasks and exit")
-		reference = flag.Bool("reference", false, "run each task's reference solution through the sandbox, no model")
+		baseURL       = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
+		model         = flag.String("model", "", "the model name to send")
+		apiKey        = flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "bearer token, if the server wants one")
+		trials        = flag.Int("trials", 1, "episodes per task (trials differ by request seed; at temperature 0 a server may still return the same reply)")
+		temp          = flag.Float64("temperature", 0, "sampling temperature")
+		seed          = flag.Int("seed", 0, "request seed of trial 0; trial n sends seed+n")
+		fixture       = flag.Uint64("fixture-seed", 0, "seed that generates the tasks' fixtures")
+		tasksFlag     = flag.String("tasks", "all", "task ids, families, or upper (rungs 2-4) / floor (rungs 0-1), comma separated")
+		maxTurns      = flag.Int("max-turns", 0, "override every task's turn cap (0: the task's own)")
+		wall          = flag.Duration("wall", 0, "override every task's wall cap per episode; a turn in flight is cancelled at it (0: the task's own)")
+		budget        = flag.Duration("budget", 0, "wall budget of the whole run: no episode starts after it, and the tasks left out are printed by family (0: none)")
+		maxTokensFlag = flag.String("max-tokens", eval.MaxTokensAuto, "max_tokens per turn, reasoning plus answer: a number, or auto (the server's context less the first prompt, the conversation's growth and the template's margin, at most 65536)")
+		thinking      = flag.String("thinking", "default", "default (send no switch), off, a level the server lists in /props, or max (its highest level)")
+		out           = flag.String("out", "", "write the tape here")
+		summary       = flag.String("summary", "", "reprint the summary of this tape under the current outcome rules and exit")
+		sandbox       = flag.String("sandbox", "auto", "auto, container or userns")
+		image         = flag.String("image", agent.DefaultImage, "container image (python3 and coreutils)")
+		workRoot      = flag.String("work-root", "", "where episodes live; must be under $HOME for a container VM")
+		list          = flag.Bool("list", false, "list the tasks and exit")
+		reference     = flag.Bool("reference", false, "run each task's reference solution through the sandbox, no model")
 	)
 	flag.Parse()
 
@@ -126,6 +129,16 @@ func run(ctx context.Context, w io.Writer) error {
 		}
 	}
 
+	// The cap is settled before any sandbox or episode, as the thinking mode
+	// is: a context with no room is refused by name here.
+	var maxTokens int
+	var capWarnings []string
+	if !*reference {
+		if maxTokens, capWarnings, err = resolveMaxTokens(ctx, w, *baseURL, *model, *maxTokensFlag, tasks, *fixture); err != nil {
+			return err
+		}
+	}
+
 	env, root, err := openEnv(ctx, agent.EnvConfig{Mode: *sandbox, Image: *image, WorkRoot: *workRoot})
 	if err != nil {
 		return err
@@ -154,7 +167,7 @@ func run(ctx context.Context, w io.Writer) error {
 
 	cfg := &agent.Config{
 		BaseURL: *baseURL, Model: *model, APIKey: *apiKey, Temperature: *temp, SeedBase: *seed,
-		MaxTokens: *maxTokens, MaxTurns: *maxTurns, Wall: *wall, Env: env, WorkRoot: root, Thinking: th,
+		MaxTokens: maxTokens, MaxTurns: *maxTurns, Wall: *wall, Env: env, WorkRoot: root, Thinking: th,
 		Retries: []time.Duration{2 * time.Second, 10 * time.Second}, Start: time.Now(),
 	}
 	fmt.Fprintf(w, "%s: %d tasks x %d trials, budget %s\n", agent.Meta{Model: *model, Thinking: th.Name(), Requested: th.Requested}.RowName(), len(tasks), *trials, orNone(*budget))
@@ -190,7 +203,7 @@ func run(ctx context.Context, w io.Writer) error {
 	}
 	pins := agent.Pins{ToolMode: "native", MaxTurns: mt, Trials: *trials, PromptSHA: agent.PromptSHA(), Revision: agent.TaskRevision, SHA: sha}
 	rows := agent.Summarize(recs, pins, eval.Wilson)
-	meta := agent.Meta{Model: *model, Server: *baseURL, Thinking: th.Name(), Requested: th.Requested, MaxTokens: *maxTokens,
+	meta := agent.Meta{Model: *model, Server: *baseURL, Thinking: th.Name(), Requested: th.Requested, MaxTokens: maxTokens,
 		Trials: *trials, Temperature: *temp, Seed: *seed, Sandbox: env.Kind(),
 		Skipped: res.SkippedByFamily(), BudgetHit: res.BudgetHit, Budget: *budget, Elapsed: time.Since(started)}
 	fmt.Fprintln(w)
@@ -207,11 +220,11 @@ func run(ctx context.Context, w io.Writer) error {
 	}
 	if *out != "" {
 		obs := agent.Observe(recs)
-		sum := &tape.EvalSummary{Suites: rows, Temperature: *temp, Seed: *seed, Thinking: th.Name(), MaxTokens: *maxTokens,
+		sum := &tape.EvalSummary{Suites: rows, Temperature: *temp, Seed: *seed, Thinking: th.Name(), MaxTokens: maxTokens,
 			ReasoningItems: obs.ReasoningTurns, ReasoningKnown: obs.KnownTurns, ReasoningTokens: obs.ReasoningTokens, OutputTokens: obs.KnownOutputTokens,
 			CapHits: obs.CapHitTurns, NoAnswer: obs.NoAnswerTurns, Sandbox: env.Kind()}
 		note := fmt.Sprintf("agentsmoke: model=%s thinking=%s asked=%s max_tokens=%d wall=%s budget=%s fixture_seed=%d image=%s; reasoning counts are over turns",
-			*model, th.Name(), *thinking, *maxTokens, *wall, orNone(*budget), *fixture, *image)
+			*model, th.Name(), *thinking, maxTokens, *wall, orNone(*budget), *fixture, *image)
 		if n := len(res.Skipped); n > 0 {
 			note += fmt.Sprintf("; %d episodes not run (%v)", n, res.SkippedByFamily())
 		}
@@ -220,7 +233,7 @@ func run(ctx context.Context, w io.Writer) error {
 		}
 		tp := &tape.Tape{Schema: tape.SchemaVersion, Evals: recs, Summary: tape.RunSummary{
 			ID: started.Format("20060102-150405") + "-agent", StartedAt: started, FinishedAt: time.Now(), Concurrency: 1,
-			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum, Note: note, Warnings: warnings,
+			Server: tape.ServerInfo{URL: *baseURL}, Mode: tape.ModeEval, Eval: sum, Note: note, Warnings: append(capWarnings, warnings...),
 		}}
 		if err := tape.Write(*out, tp); err != nil {
 			return err
@@ -235,6 +248,42 @@ func run(ctx context.Context, w io.Writer) error {
 		return stoppedError{fmt.Sprintf("%s after %d of %d episodes; partial tape %s", cause, len(recs), planned, file)}
 	}
 	return runErr
+}
+
+// resolveMaxTokens is the per-turn cap of a run: the number the user named, or
+// for "auto" the one rule every eval suite fits its cap by (eval.AutoCapFor):
+// the server's context less the longest first prompt of the tasks (the system
+// prompt, the tool schema and the instruction), the conversation's growth
+// (agent.ConversationGrowth) and the template's margin, at most the ceiling.
+// A server that reports no context gets the ceiling, and the warning says so;
+// a context with no room is refused by name. The tape keeps the warnings.
+func resolveMaxTokens(ctx context.Context, w io.Writer, baseURL, model, value string, tasks []*agent.Task, fixture uint64) (int, []string, error) {
+	value = strings.TrimSpace(value)
+	if value != eval.MaxTokensAuto {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return 0, nil, fmt.Errorf("--max-tokens %q: use a positive number of tokens, or %s", value, eval.MaxTokensAuto)
+		}
+		return n, nil, nil
+	}
+	var prompts []string
+	for _, t := range tasks {
+		inst, err := t.Instantiate(fixture)
+		if err != nil {
+			return 0, nil, err
+		}
+		prompts = append(prompts, agent.SystemPrompt+"\n"+string(agent.ToolsJSON())+"\n"+inst.Prompt)
+	}
+	cp, err := eval.AutoCapFor(ctx, server.New(baseURL), model, prompts, agent.ConversationGrowth)
+	if err != nil {
+		return 0, nil, err
+	}
+	fmt.Fprintln(w, cp.Say())
+	var warnings []string
+	if cw := cp.Warning(); cw != "" {
+		warnings = append(warnings, cw)
+	}
+	return cp.Cap, warnings, nil
 }
 
 // reprint prints a tape's summary under the current rules.
