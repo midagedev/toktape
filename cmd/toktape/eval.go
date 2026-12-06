@@ -223,8 +223,13 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	if werr := tape.Write(path, tp); werr != nil {
 		return c.usagef("toktape eval: saving the run file: %v", werr)
 	}
-	fmt.Fprintf(c.stdout, "\n%s\n  tape  %s\n", card.Text(&tp.Summary), tildePath(path))
+	_, werr := fmt.Fprintf(c.stdout, "\n%s\n  tape  %s\n", card.Text(&tp.Summary), tildePath(path))
 	if stopped != nil {
+		if werr != nil {
+			// The stop's own code stands; the line for the table that did not get
+			// out comes first, so the stop's line stays the last.
+			c.outputLost(werr, path)
+		}
 		if errors.Is(stopped.Cause, context.Canceled) {
 			// One line: the signal, the items finished, the file. The tape's
 			// warnings carry the same Stopped, so a reader of the file alone
@@ -232,6 +237,9 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 			return c.failf(exitInterrupted, "toktape eval: %s after %d of %d items; partial tape %s", stopped.Reason, stopped.Done, stopped.Total, tildePath(path))
 		}
 		return c.fail(failure{code: exitStreams, msg: "toktape eval: " + stopped.Error(), hint: "the tape holds the items answered so far; rerun to ask them all"})
+	}
+	if werr != nil {
+		return c.outputLost(werr, path)
 	}
 	return exitOK
 }

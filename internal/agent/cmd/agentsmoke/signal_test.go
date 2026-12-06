@@ -158,3 +158,85 @@ func signalKeepsTheFinishedEpisodes(t *testing.T, sig syscall.Signal, name strin
 		t.Error("the request in flight was not cancelled")
 	}
 }
+
+// TestBrokenStdoutKeepsTheFinishedEpisodes (recgap2, 2026-12-06): the smoke
+// prints a line per episode to stdout while it runs, and a dropped ssh with no
+// pty is not a SIGHUP, it is a stdout that lost its reader. The first line
+// written after it killed the process with the signal, the finished episodes
+// unwritten (main printed with fmt.Printf, through no handler). Now a failed
+// write is the same stop as a signal: the tape holds the episodes finished,
+// says it is partial, one line names SIGPIPE, the episodes and the file, and
+// the exit code is 6.
+//
+// The reader goes away while episode k+1 is in flight, and that episode is
+// answered, so its line is the first write that fails; the tape then holds k+1
+// episodes. FAIL-first: with the child printing to the raw os.Stdout again (no
+// WatchPipe), the child ends by SIGPIPE and the tape is missing.
+func TestBrokenStdoutKeepsTheFinishedEpisodes(t *testing.T) {
+	const k = 2
+	tasks := []string{"tool-io-1", "tool-io-2", "tool-io-3", "tool-io-4"}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // a Go server sees a gone client only after the body is read
+		if asked.Add(1) == k+1 {
+			_ = outR.Close() // the session drops with episode k+1 in flight
+		}
+		reply(w)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "a"+tape.Ext)
+	cmd := exec.Command(os.Args[0], "--base-url", srv.URL, "--model", "m", "--out", path,
+		"--tasks", strings.Join(tasks, ","), "--work-root", t.TempDir())
+	cmd.Env = append(os.Environ(), "AGENTSMOKE_AS_MAIN=1")
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = outW, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = outW.Close() // the child holds the write end now; the test must not
+	kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
+	err = cmd.Wait()
+	kill.Stop()
+
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != interrupt.ExitCode || ee.ExitCode() != 6 {
+		t.Fatalf("the child ended with %v, want exit 6 (a signal status means the broken pipe killed it)\nstderr:\n%s", err, stderr.String())
+	}
+	tp, err := tape.Read(path)
+	if err != nil {
+		t.Fatalf("no tape after the broken pipe: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if len(tp.Evals) != k+1 {
+		t.Fatalf("the tape holds %d episodes, want the %d finished (the one in flight was answered)", len(tp.Evals), k+1)
+	}
+	for i, r := range tp.Evals {
+		if r.ItemID != tasks[i] {
+			t.Errorf("episode %d is %q, want %q", i, r.ItemID, tasks[i])
+		}
+	}
+	marker := fmt.Sprintf("stopped after %d of %d episodes: interrupted by SIGPIPE", k+1, len(tasks))
+	if len(tp.Summary.Warnings) != 1 || tp.Summary.Warnings[0] != marker {
+		t.Errorf("warnings %q, want [%q]", tp.Summary.Warnings, marker)
+	}
+	if !card.Interrupted(&tp.Summary) {
+		t.Errorf("the card does not read the marker %q as a stop", tp.Summary.Warnings)
+	}
+	var lines []string
+	for _, l := range strings.Split(stderr.String(), "\n") {
+		if strings.HasPrefix(l, "agentsmoke:") {
+			lines = append(lines, l)
+		}
+	}
+	want := fmt.Sprintf("agentsmoke: interrupted by SIGPIPE after %d of %d episodes; partial tape %s", k+1, len(tasks), path)
+	if len(lines) != 1 || lines[0] != want {
+		t.Errorf("the stop line(s) %q, want one: %q", lines, want)
+	}
+	if got := asked.Load(); got != k+1 {
+		t.Errorf("%d requests reached the server, want %d (no episode is started after the stop)", got, k+1)
+	}
+}

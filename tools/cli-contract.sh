@@ -112,6 +112,83 @@ wait "$stub" 2>/dev/null
 code=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("error",{}).get("code","-"))' "$work/sig.out" 2>/dev/null)
 printf '%-62s %5d %-13s %s\n' "SIGTERM while waiting on a server -o json" "$rc" "${code:-?}" "$(head -c 40 "$work/sig.out" | tr '\n' ' ')"
 
+# exit 6 from a broken pipe (recgap2, 2026-12-06): an ssh with no pty that drops
+# leaves the run's stdout and stderr with no reader, and the next progress line
+# fails with EPIPE. A stub that streams a few tokens and holds stands in for the
+# server; the driver starts the binary with both streams on pipes, waits until
+# the tokens have arrived, closes the read ends and reports the exit status
+# (-N is a signal status: the broken pipe killed the process). HOME is the work
+# directory, so the run reads and writes nothing of this machine's.
+mkdir -p "$work/home" "$work/pipe-runs"
+pipe=$(HOME="$work/home" python3 - "$TOKTAPE" "$work/pipe-runs" <<'PY'
+import glob, http.server, json, os, subprocess, sys, threading, time
+toktape, out = sys.argv[1:3]
+delivered = threading.Event()
+PROPS = {"model_path": "/models/stub.gguf", "build_info": "b1-stub", "chat_template": "chatml",
+         "total_slots": 1, "default_generation_settings": {"n_ctx": 4096}}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def reply(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Server", "llama.cpp")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path.startswith("/props"):
+            self.reply(PROPS)
+        elif self.path.startswith("/slots"):
+            self.reply([{"id": 0, "is_processing": True, "n_ctx": 4096, "n_past": 12}])
+        else:
+            self.send_error(404)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/apply-template"):
+            return self.reply({"prompt": "hi"})
+        if not self.path.startswith("/v1/chat/completions"):
+            return self.send_error(404)  # the prefill probe's /completion: not served, so skipped
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for j in range(8):
+                n, ms = j + 1, (j + 1) * 15.0
+                chunk = {"choices": [{"index": 0, "delta": {"content": " t%d" % j}}],
+                         "timings": {"prompt_n": 12, "prompt_ms": 40.0, "prompt_per_second": 300.0,
+                                     "predicted_n": n, "predicted_ms": ms, "predicted_per_second": n / (ms / 1000)}}
+                self.wfile.write(("data: %s\n\n" % json.dumps(chunk)).encode())
+                self.wfile.flush()
+                time.sleep(0.015)
+            time.sleep(0.3)
+            delivered.set()
+            time.sleep(60)
+        except OSError:
+            pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+srv.daemon_threads = True
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+p = subprocess.Popen([toktape, "--url", "http://127.0.0.1:%d" % srv.server_address[1], "--wait", "0", "--out", out],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if not delivered.wait(30):
+    p.kill()
+    print("-9 stub-never-delivered")
+    raise SystemExit
+p.stdout.close()
+p.stderr.close()
+try:
+    rc = p.wait(30)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = -9
+print(rc, "tape-kept" if glob.glob(os.path.join(out, "*.toktape")) else "no-tape")
+PY
+)
+read -r pipe_rc pipe_tape <<<"$pipe"
+printf '%-62s %5d %-13s %s\n' "stdout+stderr reader closes mid-run" "${pipe_rc:--1}" "n/a" "(closed; ${pipe_tape:-?})"
+
 cat <<'EOF'
 
 Reading it
@@ -125,5 +202,8 @@ Reading it
   exit 5 (publish) needs a service that refuses the upload (cmd/toktape/
   query_test.go). exit 6 (interrupted) needs a signal sent to a run in
   flight: cmd/toktape/evalsig_test.go (eval) and cmd/toktape/recsig_test.go
-  (a recording, SIGTERM / SIGINT / SIGHUP) send real ones.
+  (a recording, SIGTERM / SIGINT / SIGHUP) send real ones. The last row is the
+  other way into 6, a stdout and stderr nobody reads any more (an ssh with no
+  pty that dropped): cmd/toktape/recpipe_test.go has its twins, and a row that
+  shows a negative exit there means the broken pipe killed the process.
 EOF

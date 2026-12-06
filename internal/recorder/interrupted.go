@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/tape"
@@ -93,6 +94,17 @@ func (e *Interrupted) Marker() string {
 // carries the server's finish word — is left alone. The last is kept whole
 // even when the cancel reached it between the finish chunk and "[DONE]"
 // (keepFinished): the stop cut only its trailer.
+//
+// "Failed on its own" is read from the Error (recgap2, 2026-12-06): a stream
+// whose context was already done when it ended is the stop's only if what it
+// carries is the cancel the stop made — the server's own spelling of one
+// (cancelledStreamPrefix), the rule keepFinished applies. A stream that
+// dropped its connection or got an error event a moment before the signal
+// reaches the same OnEnd with the caller's context done, and covering it as a
+// cut would clear a real failure ("the server may have crashed") and put a
+// tape on it that says the caller stopped the run. It keeps its Error, and the
+// run is judged on it: a run of such streams is a failed run, not a stopped
+// one.
 func markStopped(recs []tape.RequestRecord, stopped []bool) int {
 	ended := 0
 	for i := range recs {
@@ -103,12 +115,21 @@ func markStopped(recs []tape.RequestRecord, stopped []bool) int {
 			keepFinished(&recs[i])
 			continue
 		}
-		ended++
 		if len(recs[i].Tokens) > 0 {
+			if !cancelledByCaller(&recs[i]) {
+				continue
+			}
 			markCut(recs[i:i+1], []bool{true})
 		}
+		ended++
 	}
 	return ended
+}
+
+// cancelledByCaller says whether a stream's Error, if it has one, is the
+// cancel the caller's stop made rather than a failure of its own.
+func cancelledByCaller(r *tape.RequestRecord) bool {
+	return r.Error == "" || strings.HasPrefix(r.Error, cancelledStreamPrefix)
 }
 
 // interruptedBy reports the stop over the records so far. rounds and sent are

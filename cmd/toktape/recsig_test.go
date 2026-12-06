@@ -81,6 +81,15 @@ const stopWord = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\
 
 func newStopServer(t *testing.T, k int, sig syscall.Signal, streams int) *stopServer {
 	t.Helper()
+	return newStopServerFinishing(t, k, sig, streams, 5*time.Second)
+}
+
+// newStopServerFinishing is newStopServer for a test that wants the run to end
+// on its own: a stream nobody cancelled is finished with a stop word after
+// finish (recgap2, 2026-12-06: the stdout-only broken pipe test needs a whole
+// run, and 5 s per case is long).
+func newStopServerFinishing(t *testing.T, k int, sig syscall.Signal, streams int, finish time.Duration) *stopServer {
+	t.Helper()
 	s := &stopServer{delivered: make(chan struct{})}
 	var once sync.Once
 	var delivered atomic.Int32
@@ -118,7 +127,7 @@ func newStopServer(t *testing.T, k int, sig syscall.Signal, streams int) *stopSe
 		select {
 		case <-r.Context().Done():
 			s.gone.Add(1)
-		case <-time.After(5 * time.Second):
+		case <-time.After(finish):
 			_, _ = fmt.Fprint(w, stopWord)
 		}
 	})
@@ -505,17 +514,17 @@ func pipeStandIn(t *testing.T) *os.File {
 	return w
 }
 
-// SIGHUP is a stop for the verbs that keep their work and never hold the
-// screen, and for those alone. "Hold the screen" is decided from the mode that
-// runs (recgap, 2026-12-06): --tui with stdout on a pipe falls back to
-// progress lines (record.go), and a dropped ssh must stop that run with its
-// partial tape, not kill it.
-func TestHangupStopsOnlyThePlainVerbs(t *testing.T) {
+// SIGHUP and a broken pipe are a stop (sessionStops decides both) for the
+// verbs that keep their work and never hold the screen, and for those alone.
+// "Hold the screen" is decided from the mode that runs (recgap, 2026-12-06):
+// --tui with stdout on a pipe falls back to progress lines (record.go), and a
+// dropped ssh must stop that run with its partial tape, not kill it.
+func TestSessionStopsOnlyThePlainVerbs(t *testing.T) {
 	for _, tc := range []struct {
-		verb   string
-		args   []string
-		tty    bool
-		hangup bool
+		verb  string
+		args  []string
+		tty   bool
+		stops bool
 	}{
 		{"record", []string{"--url", "x"}, true, true},
 		{"record", []string{"--url", "x"}, false, true},
@@ -543,8 +552,8 @@ func TestHangupStopsOnlyThePlainVerbs(t *testing.T) {
 		if tc.tty {
 			stdout, mode = terminalStandIn(t), "terminal"
 		}
-		if got := hangupStops(tc.verb, tc.args, stdout); got != tc.hangup {
-			t.Errorf("hangupStops(%q, %q, %s) = %v, want %v", tc.verb, tc.args, mode, got, tc.hangup)
+		if got := sessionStops(tc.verb, tc.args, stdout); got != tc.stops {
+			t.Errorf("sessionStops(%q, %q, %s) = %v, want %v", tc.verb, tc.args, mode, got, tc.stops)
 		}
 	}
 }

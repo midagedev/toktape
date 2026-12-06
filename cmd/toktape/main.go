@@ -47,20 +47,21 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 	return false
 }
 
-// hangupStops says whether SIGHUP — a dropped ssh — is a stop for this
-// invocation (recsig, 2026-12-06): the verbs that keep their finished work
-// when stopped and never hold the screen. eval and a recording are those; a
-// recording whose live screen runs is not, because the screen owns the
-// terminal that just went away and its own restore has nothing left to do.
-// chat and play are screens always. Every other verb keeps the default, which
-// ends the process.
+// sessionStops says whether a dropped session is a stop for this invocation:
+// SIGHUP — a dropped ssh with a pty — and a broken stdout or stderr pipe — a
+// dropped ssh without one (recsig, 2026-12-06; recgap, 2026-12-06; renamed from
+// hangupStops by recgap2, 2026-12-06, when the name stopped covering the
+// second). The verbs it says yes for keep their finished work when stopped
+// and never hold the screen: eval and a recording are those. A recording whose
+// live screen runs is not, because the screen owns the terminal that just went
+// away and its own restore has nothing left to do; chat and play are screens
+// always. Every other verb keeps the default, which ends the process, so
+// `toktape ls | head` still ends the way a pipeline expects.
 //
-// The same verbs stop on a broken stdout or stderr pipe (recgap, 2026-12-06):
-// an ssh session with no pty drops as EPIPE on the next write, not as SIGHUP,
-// and a verb that keeps its work for one keeps it for the other. A verb that
-// is not one of them keeps the default, so `toktape ls | head` still ends the
-// way a pipeline expects.
-func hangupStops(verb string, args []string, stdout io.Writer) bool {
+// The pipe half rests on the same fact as the SIGHUP half: a verb that keeps
+// its work for one keeps it for the other. An ssh session with no pty drops as
+// EPIPE on the next write, not as SIGHUP.
+func sessionStops(verb string, args []string, stdout io.Writer) bool {
 	switch verb {
 	case "eval":
 		return true
@@ -110,7 +111,7 @@ func tuiAsked(args []string) bool {
 // real signal and watch what Run does with it.
 func runMain(stdout, stderr io.Writer, args []string) int {
 	verb, _ := splitVerb(args)
-	stops := hangupStops(verb, args, stdout)
+	stops := sessionStops(verb, args, stdout)
 	ctx, stop := interrupt.Watch(context.Background(), stderr, interrupt.Options{
 		SecondExits: secondSignalExits(verb, args, stdout),
 		Hangup:      stops,
@@ -124,13 +125,25 @@ func runMain(stdout, stderr io.Writer, args []string) int {
 	return Run(ctx, stdout, stderr, args)
 }
 
-// watchPipes makes a failed write to stdout or stderr a stop of the run
-// (recgap, 2026-12-06): the run's context ends with SIGPIPE as its cause, and
-// the recorder, eval and the card path keep what they have and exit 6 as for
-// any other stop. Only a stream that is a pipe, a socket or a file is
-// watched. A terminal cannot fail this way (its hangup is SIGHUP), and it
-// stays the *os.File that isTTY reads; a writer that is not a file (a test's
-// buffer) has no pipe to break.
+// watchPipes makes a failed write to stderr a stop of the run (recgap,
+// 2026-12-06): the run's context ends with SIGPIPE as its cause, and the
+// recorder, eval and the card path keep what they have and exit 6 as for any
+// other stop. Only a stream that is a pipe, a socket or a file is watched. A
+// terminal cannot fail this way (its hangup is SIGHUP), and it stays the
+// *os.File that isTTY reads; a writer that is not a file (a test's buffer) has
+// no pipe to break.
+//
+// Only stderr is wrapped (recgap2, 2026-12-06). It is the stream a run writes
+// to while it runs — the progress lines — so a break there has a run to stop.
+// stdout is written once, when the run is over: the card, the one JSON object,
+// the eval table. A wrapper on it would cancel a context nothing reads any
+// more, and the failed write is already an error in the hands of the code that
+// made it (cli.outputLost reports it, exit 6). The handler is installed for
+// either stream all the same: with SIGPIPE notified a write to fd 1 returns
+// EPIPE, and without it the process dies of the signal on that last write, tape
+// saved and nothing said. If a verb ever writes stdout mid-run, wrap it here
+// and give it a test that breaks stdout alone, red with the wrapping off
+// (TestRecordBrokenPipeKeepsTheStreams has that case for stderr).
 func watchPipes(ctx context.Context, stdout, stderr io.Writer) (context.Context, io.Writer, io.Writer, func()) {
 	watched := func(w io.Writer) bool {
 		f, ok := w.(*os.File)
@@ -140,9 +153,6 @@ func watchPipes(ctx context.Context, stdout, stderr io.Writer) (context.Context,
 		return ctx, stdout, stderr, func() {}
 	}
 	ctx, wrap, release := interrupt.WatchPipe(ctx)
-	if watched(stdout) {
-		stdout = wrap(stdout)
-	}
 	if watched(stderr) {
 		stderr = wrap(stderr)
 	}

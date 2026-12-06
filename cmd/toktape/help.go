@@ -38,7 +38,10 @@ The contract
   interrupted by SIGTERM"), and one line on stderr names the signal, what was
   kept and the file. The card carries the same fact as the run_interrupted
   caveat. Under -o json stdout still holds exactly one object, the run summary.
-  A stop before anything was kept writes no tape and says so.
+  A stop before anything was kept writes no tape and says so. A stdout pipe
+  that breaks after the run finished (the card or the JSON could not be
+  written) is 6 too, with the whole tape saved: one stderr line says
+  "stdout closed (SIGPIPE) before the result was written" and names the tape.
   With -o json (or -o jsonl), stdout carries exactly one JSON object either
   way, so there is one parse path and not two.
 

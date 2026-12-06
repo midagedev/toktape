@@ -115,6 +115,56 @@ type pill struct {
 	// all-clear readings) read as an alarm rather than a finding. The text
 	// keeps the colour; the box rejoins the row.
 	bg color.RGBA
+	// rank orders pills of the same colour when the row has no room for all of
+	// them (pillRank*): the lower is given up first. 0 is "not ranked", which
+	// ties with every other and goes by position.
+	rank int
+	// pinned pills are never given up for room: a run that was stopped or that
+	// never reached its answer must say so on the image whatever else is cut.
+	pinned bool
+}
+
+// The order the memory band's pill row gives pills up in when the row would
+// crowd the placement summary (recgap2, 2026-12-06), first given up first.
+// Seven pills and more are a run that has several things wrong with it, and the
+// row's old answer was to start left of the label and print over it.
+//
+//  1. never: "interrupted" and "answer cut" (pill.pinned).
+//  2. By colour, a finding before a reading: Bad (contended yes, cold cache, cut
+//     and cold readings) outlasts Warn (the cap or ctx ending, conditions, a
+//     throttled yes) outlasts the clean readings (Dim) outlasts the unobserved
+//     ones (Faint, "?"). A finding is never given up while an all-clear stays.
+//  3. Within a colour, by kind, kept longest first: conditions (the clock moved
+//     under every figure), the endings (cap n of m), throttled, contended,
+//     maj/tok (the placement band's own reading), cache (the prefill's).
+//
+// The pills given up are counted in one more pill, "+N".
+const (
+	pillRankCache = 1 + iota
+	pillRankMajFault
+	pillRankContended
+	pillRankThrottled
+	pillRankLimit
+	pillRankConditions
+)
+
+// severity is the colour's place in the order above: the higher is kept longer.
+func (p pill) severity() int {
+	switch p.col {
+	case colBad:
+		return 3
+	case colWarn:
+		return 2
+	case colFaint:
+		return 0
+	}
+	return 1
+}
+
+// ranked sets a pill's kind rank.
+func ranked(p pill, rank int) pill {
+	p.rank = rank
+	return p
 }
 
 // build derives the whole card from the summary. Nothing measures at build
@@ -859,19 +909,23 @@ func (c *content) buildMemory(s *tape.RunSummary) {
 	add(word)
 	c.sum = fallbackLine{preferred: spellings[0], fallbacks: spellings[1:]}
 
-	c.pills = []pill{majFaultPill(s, c.hasProcMem), cachePill(s.Cache), contendedPill(s.Contention)}
+	c.pills = []pill{
+		ranked(majFaultPill(s, c.hasProcMem), pillRankMajFault),
+		ranked(cachePill(s.Cache), pillRankCache),
+		ranked(contendedPill(s.Contention), pillRankContended),
+	}
 	// The throttle verdict and the conditions clause are the environment
 	// line's two survivors (2026-09-19): claims about the machine, which the
 	// card always prints, now as pills beside the bar rather than a strip
 	// line. The GPU state, the os and the start time left with the line —
 	// the os and the start time moved to the header, the temperatures and
 	// power draws stay in the tape and on the run page.
-	c.pills = append(c.pills, throttledPill(s))
+	c.pills = append(c.pills, ranked(throttledPill(s), pillRankThrottled))
 	if cs := card.ConditionsShort(s); cs != "" {
 		// Present only when it fired, and in Warn rather than the neutral
 		// colour: the machine's operating point moved under the run, which
 		// is a caution about every figure above it.
-		c.pills = append(c.pills, pill{text: cs, col: colWarn})
+		c.pills = append(c.pills, pill{text: cs, col: colWarn, rank: pillRankConditions})
 	}
 	if p, ok := answerCutPill(s); ok {
 		// Only when it happened, so the ordinary card keeps three pills and
@@ -883,7 +937,7 @@ func (c *content) buildMemory(s *tape.RunSummary) {
 		// TTP-135 (2026-09-19): the text card's Context row carries the
 		// clause; the pill is the PNG's form of it. Only when endings were
 		// observed, so the ordinary card keeps its pill count.
-		c.pills = append(c.pills, p)
+		c.pills = append(c.pills, ranked(p, pillRankLimit))
 	}
 	if p, ok := interruptedPill(s); ok {
 		// recgap, 2026-12-06: the PNG's form of the text card's run_interrupted
@@ -962,7 +1016,7 @@ func answerCutPill(s *tape.RunSummary) (pill, bool) {
 	if t.PredictedN <= 0 || t.ReasoningN < t.PredictedN {
 		return pill{}, false
 	}
-	return pill{text: "answer cut", col: colBad}, true
+	return pill{text: "answer cut", col: colBad, pinned: true}, true
 }
 
 // limitPill counts the streams a limit ended, against the endings observed
@@ -1012,9 +1066,10 @@ func interruptedPill(s *tape.RunSummary) (pill, bool) {
 		return pill{}, false
 	}
 	return pill{
-		text: "interrupted",
-		col:  colWarn,
-		bg:   alpha(colDim, 0x2b),
+		text:   "interrupted",
+		col:    colWarn,
+		bg:     alpha(colDim, 0x2b),
+		pinned: true,
 	}, true
 }
 

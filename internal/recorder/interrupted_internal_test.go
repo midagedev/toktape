@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/midagedev/toktape/internal/tape"
@@ -11,13 +12,14 @@ import (
 func TestMarkStopped(t *testing.T) {
 	tok := func(n int) []tape.TokenEvent { return make([]tape.TokenEvent, n) }
 	recs := []tape.RequestRecord{
-		{Index: 0, Tokens: tok(5), Error: "context canceled"},                                       // cut by the stop, tokens
-		{Index: 1, Error: "context canceled"},                                                       // cut by the stop, no tokens
-		{Index: 2, Tokens: tok(9), Prompt: tape.PromptRecord{FinishReason: "stop"}},                 // finished first: the server's word stands
-		{Index: 3, Tokens: tok(2), Error: "connection reset"},                                       // failed on its own, before the stop
-		{Index: 4, Tokens: tok(4), Error: "context canceled", Prompt: tape.PromptRecord{Cut: true}}, // the clock's, already marked
+		{Index: 0, Tokens: tok(5), Error: cancelledStreamPrefix + "5 tokens: interrupted by SIGTERM"}, // cut by the stop, tokens
+		{Index: 1, Error: "context canceled"},                                                                        // cut by the stop, no tokens
+		{Index: 2, Tokens: tok(9), Prompt: tape.PromptRecord{FinishReason: "stop"}},                                  // finished first: the server's word stands
+		{Index: 3, Tokens: tok(2), Error: "connection reset"},                                                        // failed on its own, before the stop
+		{Index: 4, Tokens: tok(4), Error: "context canceled", Prompt: tape.PromptRecord{Cut: true}},                  // the clock's, already marked
+		{Index: 5, Tokens: tok(3), Error: "server: the connection closed mid-answer after 3 tokens: unexpected EOF"}, // failed on its own, ended after the stop
 	}
-	stopped := []bool{true, true, true, false, true}
+	stopped := []bool{true, true, true, false, true, true}
 
 	ended := markStopped(recs, stopped)
 
@@ -38,6 +40,44 @@ func TestMarkStopped(t *testing.T) {
 	}
 	if recs[4].Error != "context canceled" {
 		t.Errorf("stream 4 was already the clock's and was touched: %q", recs[4].Error)
+	}
+	if recs[5].Prompt.Cut || !strings.HasPrefix(recs[5].Error, "server: the connection closed") {
+		t.Errorf("stream 5 failed on its own and was covered as cut: cut %v, error %q", recs[5].Prompt.Cut, recs[5].Error)
+	}
+}
+
+// A stream whose context was already done when it ended is the stop's only if
+// its Error is the cancel the stop made (recgap2, 2026-12-06). One that dropped
+// its connection or got an error event a moment before the signal reaches the
+// same OnEnd with the caller's context done, so stopped[i] is true for it, and
+// markStopped used to clear its Error and mark it cut: a real failure ("the
+// server may have crashed") became a tape that says the caller stopped the run.
+// It keeps its Error, is not cut and is not counted among the streams the stop
+// ended, so a run of such streams is judged failed.
+//
+// FAIL-first: with the prefix check out of markStopped (markCut for every
+// stopped stream with tokens) all three come back cut, error cleared, ended 3.
+func TestMarkStoppedLeavesAFailureOfItsOwnThatEndedAfterTheStop(t *testing.T) {
+	tok := func(n int) []tape.TokenEvent { return make([]tape.TokenEvent, n) }
+	recs := []tape.RequestRecord{
+		{Index: 0, Tokens: tok(3), Error: "server: the connection closed mid-answer after 3 tokens — the server may have crashed or been killed (out of memory is the usual cause); its log says which: unexpected EOF"},
+		{Index: 1, Tokens: tok(2), Error: "stream ended without a finish chunk"},
+		{Index: 2, Tokens: tok(4), Error: "connection reset"},
+	}
+	want := []string{recs[0].Error, recs[1].Error, recs[2].Error}
+
+	ended := markStopped(recs, []bool{true, true, true})
+
+	if ended != 0 {
+		t.Errorf("ended = %d, want 0: none of these was ended by the stop", ended)
+	}
+	for i := range recs {
+		if recs[i].Prompt.Cut || recs[i].Error != want[i] {
+			t.Errorf("stream %d failed on its own and was rewritten: cut %v, error %q, want it left as %q", i, recs[i].Prompt.Cut, recs[i].Error, want[i])
+		}
+	}
+	if !allFailed(recs) {
+		t.Error("a run whose every stream failed on its own is a failed run, and the stop made no stream of it a kept one")
 	}
 }
 

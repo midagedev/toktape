@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/midagedev/toktape/internal/gpu"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
+	"github.com/midagedev/toktape/internal/tape"
 )
 
 // TestMain lets the test binary stand in for the command: the broken pipe test
@@ -188,5 +190,231 @@ func TestRecordTUIOnAPipeStopsOnSIGHUP(t *testing.T) {
 	}
 	if marker := "stopped after 8 tokens on 1 stream: interrupted by SIGHUP"; !hasWarning(tp, marker) {
 		t.Errorf("warnings %q lack %q", tp.Summary.Warnings, marker)
+	}
+}
+
+// brokenStdoutLines are the stderr lines that say the result did not get out.
+func brokenStdoutLines(stderr string) []string {
+	var lines []string
+	for _, l := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(l, "toktape: stdout closed") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// exitOf is the child's exit code, -1 when a signal killed it.
+func exitOf(t *testing.T, waitErr error) int {
+	t.Helper()
+	if waitErr == nil {
+		return 0
+	}
+	var ee *osexec.ExitError
+	if !errors.As(waitErr, &ee) {
+		t.Fatalf("the child did not run to an exit: %v", waitErr)
+	}
+	return ee.ExitCode()
+}
+
+// A run whose stdout pipe is closed while it runs (recgap2, 2026-12-06). stdout
+// has no mid-run writes in a record or an eval: the card, the JSON object and
+// the table are written once, when the run is over. So the run goes on to its
+// end whole, with its tape saved, and the failure is the final write's. Before,
+// printCard dropped the result of that write: with SIGPIPE notified (watchPipes
+// does it for the stderr stream) the child ended with exit 0 and a result nobody
+// received, where before the handler it died of the signal. Now the one stderr
+// line says so and the exit is 6, the code the same pipe breaking mid-run gives.
+//
+// This is the stdout-alone case TestRecordBrokenPipeKeepsTheStreams cannot make
+// red: its stderr meets EPIPE first. FAIL-first: with the write's error dropped
+// again (the _, werr := of writeCard read as _, _ :=) the first two cases end
+// with exit 0.
+func TestRecordStdoutBrokenAtTheEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantExit int
+		wantLine bool
+	}{
+		{"card owed", nil, 6, true},
+		{"json owed", []string{"-o", "json"}, 6, true},
+		// --no-card with the default format writes nothing to stdout, so a
+		// stdout nobody reads costs the run nothing
+		{"nothing owed", []string{"--no-card"}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newStopServerFinishing(t, 8, 0, 1, 500*time.Millisecond)
+			out := t.TempDir()
+			cmd := childCommand(t, srv, out, tc.args...)
+			outR, outW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stdout = outW
+			var stderr syncBuffer
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = outW.Close() // the child holds the write end now; the test must not
+			kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
+			defer kill.Stop()
+
+			select {
+			case <-srv.delivered:
+			case <-time.After(30 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("the stream never delivered its tokens\nstderr:\n%s", stderr.String())
+			}
+			_ = outR.Close() // stdout alone: the stream is mid-run, stderr is still read
+			waitErr := cmd.Wait()
+
+			if got := exitOf(t, waitErr); got != tc.wantExit {
+				t.Fatalf("the child ended with exit %d (%v), want %d (-1 is a signal status)\nstderr:\n%s", got, waitErr, tc.wantExit, stderr.String())
+			}
+			lines := brokenStdoutLines(stderr.String())
+			if tc.wantLine {
+				want := "toktape: stdout closed (SIGPIPE) before the result was written; the run finished and its tape is saved: "
+				if len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.HasSuffix(lines[0], tape.Ext) {
+					t.Errorf("the line(s) %q, want one starting %q and naming the tape", lines, want)
+				}
+			} else if len(lines) != 0 {
+				t.Errorf("a run that owed stdout nothing said %q", lines)
+			}
+			// the run was whole: stdout broke, the stream did not
+			tp, _ := firstTape(t, out)
+			if len(tp.Requests) != 1 {
+				t.Fatalf("the tape holds %d streams, want 1", len(tp.Requests))
+			}
+			if r := tp.Requests[0]; len(r.Tokens) != 8 || r.Prompt.Cut || r.Error != "" || r.Prompt.FinishReason != "stop" {
+				t.Errorf("stream: %d tokens, cut %v, error %q, finish %q; want the 8 tokens and the server's stop word",
+					len(r.Tokens), r.Prompt.Cut, r.Error, r.Prompt.FinishReason)
+			}
+			if strings.Contains(strings.Join(tp.Summary.Warnings, "\n"), "stopped after") {
+				t.Errorf("a whole run carries a stop marker: %q", tp.Summary.Warnings)
+			}
+			if got := srv.gone.Load(); got != 0 {
+				t.Errorf("%d requests saw their client leave, want 0", got)
+			}
+		})
+	}
+}
+
+// The same for eval: its table goes to stdout once, after the last item. The
+// reader is gone before the child starts asking, which is the earliest a
+// session can drop; the run still asks every item.
+func TestEvalStdoutBrokenAtTheEnd(t *testing.T) {
+	survivingSignals(t)
+	srv, asked, _ := signalServer(t, 1000)
+	out := t.TempDir()
+	cmd := osexec.Command(os.Args[0], "eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", evalData12(t), "--out", out)
+	cmd.Env = append(os.Environ(), "TOKTAPE_AS_MAIN=1", "TOKTAPE_FSROOT="+t.TempDir(), "HOME="+t.TempDir())
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = outW
+	var stderr syncBuffer
+	cmd.Stderr = &stderr
+	_ = outR.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = outW.Close()
+	kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
+	defer kill.Stop()
+	waitErr := cmd.Wait()
+
+	if got := exitOf(t, waitErr); got != 6 {
+		t.Fatalf("the child ended with exit %d (%v), want 6 (-1 is a signal status)\nstderr:\n%s", got, waitErr, stderr.String())
+	}
+	lines := brokenStdoutLines(stderr.String())
+	want := "toktape: stdout closed (SIGPIPE) before the result was written; the run finished and its tape is saved: "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.HasSuffix(lines[0], tape.Ext) {
+		t.Errorf("the line(s) %q, want one starting %q and naming the tape", lines, want)
+	}
+	tp, _ := firstTape(t, out)
+	if len(tp.Evals) != 12 || strings.Contains(strings.Join(tp.Summary.Warnings, "\n"), "stopped after") {
+		t.Errorf("the tape holds %d items and warnings %q, want all 12 and no stop marker", len(tp.Evals), tp.Summary.Warnings)
+	}
+	if got := asked.Load(); got != 12 {
+		t.Errorf("%d chat requests reached the server, want 12", got)
+	}
+}
+
+// outputLost, in-process: a broken pipe is exit 6 with the one line and nothing
+// on stdout, under -o json too; a failed write that is not a broken pipe is
+// exit 1 (an output that could not be written); neither writes the failure
+// object onto the stream that just failed.
+func TestOutputLostCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		line string
+	}{
+		{"broken pipe", &os.PathError{Op: "write", Path: "|1", Err: syscall.EPIPE}, 6, "toktape: stdout closed (SIGPIPE) before the result was written; the run finished and its tape is saved: /x/a.tape"},
+		{"disk full", &os.PathError{Op: "write", Path: "/dev/stdout", Err: syscall.ENOSPC}, 1, "toktape: writing the result to stdout: write /dev/stdout: no space left on device; the run finished and its tape is saved: /x/a.tape"},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			var stdout, stderr strings.Builder
+			c := &cli{stdout: &stdout, stderr: &stderr, json: asJSON}
+			if got := c.outputLost(tc.err, "/x/a.tape"); got != tc.code {
+				t.Errorf("%s json=%v: exit %d, want %d", tc.name, asJSON, got, tc.code)
+			}
+			if got := strings.TrimSpace(stderr.String()); got != tc.line {
+				t.Errorf("%s json=%v: stderr %q, want %q", tc.name, asJSON, got, tc.line)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("%s json=%v: wrote %q onto the stream that failed", tc.name, asJSON, stdout.String())
+			}
+		}
+	}
+	// a path with no tape (chat, the screen) names none
+	var stderr strings.Builder
+	c := &cli{stdout: io.Discard, stderr: &stderr}
+	c.outputLost(syscall.EPIPE, "")
+	if got, want := strings.TrimSpace(stderr.String()), "toktape: stdout closed (SIGPIPE) before the result was written"; got != want {
+		t.Errorf("no tape: stderr %q, want %q", got, want)
+	}
+}
+
+// watchPipes wraps stderr, the stream a run writes while it runs, and leaves
+// stdout alone: a break on stdout has no run to stop (the card is written once,
+// when it is over) and its error belongs to the writer (outputLost).
+func TestWatchPipesWrapsOnlyStderr(t *testing.T) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = outW.Close(); _ = errW.Close() })
+
+	ctx, so, se, release := watchPipes(context.Background(), outW, errW)
+	defer release()
+	if so != io.Writer(outW) {
+		t.Errorf("stdout was wrapped: %T", so)
+	}
+	if se == io.Writer(errW) {
+		t.Error("stderr was not wrapped")
+	}
+
+	_ = outR.Close()
+	if _, err := so.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the write on a closed stdout returned %v, want EPIPE for the writer to report", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("a broken stdout stopped the run: %v", context.Cause(ctx))
+	}
+	_ = errR.Close()
+	if _, err := se.Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the write on a closed stderr returned %v, want EPIPE", err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("a broken stderr did not stop the run")
 	}
 }

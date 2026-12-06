@@ -363,3 +363,104 @@ func TestIsReasonReadsWhatReasonWrites(t *testing.T) {
 		}
 	}
 }
+
+// brokenWrite makes the stop a broken pipe does: a write through the writer
+// WatchPipe wrapped fails with EPIPE.
+func brokenWrite(t *testing.T, wrap func(io.Writer) io.Writer) {
+	t.Helper()
+	if _, err := wrap(failingWriter{syscall.EPIPE}).Write([]byte("x")); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("the write returned %v, want EPIPE", err)
+	}
+}
+
+// A pipe stop is a first stop (recgap2, 2026-12-06): the SIGTERM that comes
+// after it is the second signal and ends the process at once. Before, Watch's
+// goroutine still waited for a first signal, absorbed this one as that, and a
+// run that was already stopping on a dead pipe and did not finish had no way
+// out but SIGKILL. FAIL-first: with the latch not fired by pipeWriter the exit
+// never comes.
+func TestSignalAfterAPipeStopIsTheSecond(t *testing.T) {
+	survive(t)
+	spy := spyOnExit(t)
+	var out bytes.Buffer
+	ctx, stop := Watch(context.Background(), &out, Options{SecondExits: true})
+	defer stop()
+	ctx, wrap, release := WatchPipe(ctx)
+	defer release()
+
+	brokenWrite(t, wrap)
+	waitDone(t, ctx)
+	if c := Cause(ctx); c == nil || c.Sig != syscall.SIGPIPE {
+		t.Fatalf("cause %v, want SIGPIPE", c)
+	}
+	select {
+	case <-spy.hit:
+		t.Fatal("the pipe stop ended the process")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	send(t, syscall.SIGTERM)
+	select {
+	case <-spy.hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a SIGTERM after a pipe stop was absorbed as the first signal")
+	}
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.codes) != 1 || spy.codes[0] != ExitCode {
+		t.Errorf("exit codes %v, want [%d]", spy.codes, ExitCode)
+	}
+	if !strings.Contains(out.String(), "second signal (SIGTERM): exiting at once") {
+		t.Errorf("the line on the stream: %q", out.String())
+	}
+}
+
+// The other order is not a second stop: a signal first, then the pipe breaks
+// (the ssh dropped while the run was winding down) is one stop and one more
+// event, and only a signal can end the process.
+func TestPipeStopAfterASignalIsNotASecondSignal(t *testing.T) {
+	survive(t)
+	spy := spyOnExit(t)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{SecondExits: true})
+	defer stop()
+	ctx, wrap, release := WatchPipe(ctx)
+	defer release()
+
+	send(t, syscall.SIGTERM)
+	waitDone(t, ctx)
+	brokenWrite(t, wrap)
+	select {
+	case <-spy.hit:
+		t.Fatal("a broken pipe after a signal ended the process")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if c := Cause(ctx); c == nil || c.Sig != syscall.SIGTERM {
+		t.Errorf("cause %v, want the first stop (SIGTERM)", c)
+	}
+	send(t, syscall.SIGTERM)
+	select {
+	case <-spy.hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second signal did not end the process")
+	}
+}
+
+// Without the opt-in the pipe stop changes nothing about signals: a screen
+// restores itself on its own way out, and a second signal does not cut that.
+func TestSignalAfterAPipeStopIsAbsorbedWithoutTheOptIn(t *testing.T) {
+	survive(t)
+	spy := spyOnExit(t)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{})
+	defer stop()
+	ctx, wrap, release := WatchPipe(ctx)
+	defer release()
+
+	brokenWrite(t, wrap)
+	waitDone(t, ctx)
+	send(t, syscall.SIGTERM)
+	select {
+	case <-spy.hit:
+		t.Fatal("a signal ended a run that did not opt in")
+	case <-time.After(300 * time.Millisecond):
+	}
+}

@@ -1058,9 +1058,8 @@ func TestInterruptedPillMarksAStoppedRun(t *testing.T) {
 	// The row a stopped run can plausibly carry: it also thought to its cap
 	// (answer cut), six pills. Nothing leaves the content box, and the
 	// placement summary, which takes what the pills leave, does not run into
-	// them. Seven pills or more already crowd the row without this pill (a run
-	// that hit the token cap on some streams and had its conditions move),
-	// and no test here pretends otherwise.
+	// them. Seven pills and more are TestPillRowFitsItsBudget's (recgap2,
+	// 2026-12-06): the row gives the lowest-priority pills up for room.
 	s.Timings.PredictedN, s.Timings.ReasoningN = 128, 128
 	cv, err := renderCanvas(&s)
 	if err != nil {

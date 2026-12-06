@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -23,19 +24,35 @@ import (
 )
 
 func main() {
+	os.Exit(runMain(os.Stdout, os.Stderr))
+}
+
+// runMain is main with its streams given: the one place the process's signals
+// and broken pipes become the run's context, so a test can break a stream and
+// watch what the process does (recgap2, 2026-12-06).
+func runMain(stdout, stderr io.Writer) int {
 	// SIGINT, SIGTERM and SIGHUP (a dropped ssh, recsig 2026-12-06) stop the
 	// asking and keep the finished episodes; a second signal exits at once.
-	ctx, stop := interrupt.Watch(context.Background(), os.Stderr, interrupt.Options{SecondExits: true, Hangup: true})
-	err := run(ctx)
-	stop()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "agentsmoke:", err)
-		var st stoppedError
-		if errors.As(err, &st) || errors.Is(err, context.Canceled) {
-			os.Exit(interrupt.ExitCode)
-		}
-		os.Exit(1)
+	ctx, stop := interrupt.Watch(context.Background(), stderr, interrupt.Options{SecondExits: true, Hangup: true})
+	defer stop()
+	// A dropped ssh with no pty is not a SIGHUP: the pipes of stdout and stderr
+	// lose their reader, and the first episode line after it was a write that
+	// killed the process with the finished episodes unwritten. The same stop,
+	// then: a failed write ends the asking, the tape keeps what finished, exit
+	// 6. The handler stays up until the last line below, which is a write too.
+	ctx, wrap, release := interrupt.WatchPipe(ctx)
+	defer release()
+	stdout, stderr = wrap(stdout), wrap(stderr)
+	err := run(ctx, stdout)
+	if err == nil {
+		return 0
 	}
+	fmt.Fprintln(stderr, "agentsmoke:", err)
+	var st stoppedError
+	if errors.As(err, &st) || errors.Is(err, context.Canceled) {
+		return interrupt.ExitCode
+	}
+	return 1
 }
 
 // openEnv opens the sandbox. A variable so the signal test, which runs this
@@ -49,7 +66,7 @@ type stoppedError struct{ msg string }
 
 func (e stoppedError) Error() string { return e.msg }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, w io.Writer) error {
 	var (
 		baseURL   = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
 		model     = flag.String("model", "", "the model name to send")
@@ -75,20 +92,20 @@ func run(ctx context.Context) error {
 	flag.Parse()
 
 	if *summary != "" {
-		return reprint(*summary)
+		return reprint(*summary, w)
 	}
 	all, err := agent.Tasks()
 	if err != nil {
 		return err
 	}
 	if *list {
-		fmt.Printf("%-14s %-12s %-4s %-5s %-9s %s\n", "id", "family", "rung", "ref", "max_turns", "wall")
+		fmt.Fprintf(w, "%-14s %-12s %-4s %-5s %-9s %s\n", "id", "family", "rung", "ref", "max_turns", "wall")
 		for _, t := range all {
 			inst, err := t.Instantiate(*fixture)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("%-14s %-12s %-4d %-5d %-9d %ds\n", t.ID, t.Family, t.Rung, len(inst.Reference), t.MaxTurns, t.WallS)
+			fmt.Fprintf(w, "%-14s %-12s %-4d %-5d %-9d %ds\n", t.ID, t.Family, t.Rung, len(inst.Reference), t.MaxTurns, t.WallS)
 		}
 		return nil
 	}
@@ -113,7 +130,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("sandbox %s, work root %s\n", env.Kind(), root)
+	fmt.Fprintf(w, "sandbox %s, work root %s\n", env.Kind(), root)
 
 	if *reference {
 		bad := 0
@@ -127,7 +144,7 @@ func run(ctx context.Context) error {
 			if err != nil || !v.Pass {
 				status, bad = "FAIL", bad+1
 			}
-			fmt.Printf("%-14s %s steps=%d checks=%d/%d %s %v\n", t.ID, status, n, v.Passed, v.Total, v.Detail, err)
+			fmt.Fprintf(w, "%-14s %s steps=%d checks=%d/%d %s %v\n", t.ID, status, n, v.Passed, v.Total, v.Detail, err)
 		}
 		if bad > 0 {
 			return fmt.Errorf("%d reference solutions failed", bad)
@@ -140,14 +157,14 @@ func run(ctx context.Context) error {
 		MaxTokens: *maxTokens, MaxTurns: *maxTurns, Wall: *wall, Env: env, WorkRoot: root, Thinking: th,
 		Retries: []time.Duration{2 * time.Second, 10 * time.Second}, Start: time.Now(),
 	}
-	fmt.Printf("%s: %d tasks x %d trials, budget %s\n", agent.Meta{Model: *model, Thinking: th.Name(), Requested: th.Requested}.RowName(), len(tasks), *trials, orNone(*budget))
+	fmt.Fprintf(w, "%s: %d tasks x %d trials, budget %s\n", agent.Meta{Model: *model, Thinking: th.Name(), Requested: th.Requested}.RowName(), len(tasks), *trials, orNone(*budget))
 	started := time.Now()
 	res, runErr := cfg.RunBudgeted(ctx, agent.RunOptions{Tasks: tasks, Trials: *trials, FixtureSeed: *fixture, Budget: *budget, Progress: func(r tape.EvalRecord) {
 		var p, c, o int
 		for _, t := range r.Turns {
 			p, c, o = p+t.PromptTokens, c+t.CachedTokens, o+t.CompletionTokens
 		}
-		fmt.Printf("%-14s trial=%d %-8s turns=%-2d wall=%-6s tokens in/cached/out=%d/%d/%d %s\n",
+		fmt.Fprintf(w, "%-14s trial=%d %-8s turns=%-2d wall=%-6s tokens in/cached/out=%d/%d/%d %s\n",
 			r.ItemID, r.Trial, r.Outcome, len(r.Turns), r.Elapsed.Round(time.Second), p, c, o, firstNonEmpty(r.Error, r.Detail))
 	}})
 	recs := res.Records
@@ -176,8 +193,8 @@ func run(ctx context.Context) error {
 	meta := agent.Meta{Model: *model, Server: *baseURL, Thinking: th.Name(), Requested: th.Requested, MaxTokens: *maxTokens,
 		Trials: *trials, Temperature: *temp, Seed: *seed, Sandbox: env.Kind(),
 		Skipped: res.SkippedByFamily(), BudgetHit: res.BudgetHit, Budget: *budget, Elapsed: time.Since(started)}
-	fmt.Println()
-	agent.WriteReport(os.Stdout, recs, rows, meta)
+	fmt.Fprintln(w)
+	agent.WriteReport(w, recs, rows, meta)
 
 	// A signal left episodes unrun: the tape says so in its warnings and its
 	// note, and the run exits with the interrupted code, not as a failure.
@@ -208,7 +225,7 @@ func run(ctx context.Context) error {
 		if err := tape.Write(*out, tp); err != nil {
 			return err
 		}
-		fmt.Println("tape:", *out)
+		fmt.Fprintln(w, "tape:", *out)
 	}
 	if len(warnings) > 0 {
 		file := *out
@@ -221,7 +238,7 @@ func run(ctx context.Context) error {
 }
 
 // reprint prints a tape's summary under the current rules.
-func reprint(path string) error {
+func reprint(path string, w io.Writer) error {
 	tp, err := tape.Read(path)
 	if err != nil {
 		return err
@@ -230,7 +247,7 @@ func reprint(path string) error {
 	if len(recs) == 0 {
 		return fmt.Errorf("%s holds no agent episodes", path)
 	}
-	agent.WriteReport(os.Stdout, recs, rows, meta)
+	agent.WriteReport(w, recs, rows, meta)
 	return nil
 }
 

@@ -20,7 +20,8 @@
 // sends no SIGHUP, the next progress line fails with EPIPE. A Go program dies
 // of SIGPIPE on that write, tape unwritten. WatchPipe turns the failed write
 // into a stop with the same cause shape (a *Signal naming SIGPIPE), for a run
-// that keeps its finished work.
+// that keeps its finished work. A pipe stop is a first stop like a signal: a
+// signal that comes after it is the second one (recgap2, 2026-12-06).
 //
 // The exit code is part of the CLI contract: toktape --help names it
 // "interrupted", and the smokes use the same number.
@@ -123,6 +124,8 @@ type Options struct {
 // the process again).
 func Watch(parent context.Context, w io.Writer, o Options) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
+	latch := &stopLatch{ch: make(chan struct{})}
+	ctx = context.WithValue(ctx, latchKey{}, latch)
 	ch := make(chan os.Signal, 2)
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if o.Hangup && !signal.Ignored(syscall.SIGHUP) {
@@ -134,6 +137,11 @@ func Watch(parent context.Context, w io.Writer, o Options) (context.Context, fun
 		select {
 		case sig := <-ch:
 			cancel(&Signal{Sig: sig})
+		case <-latch.ch:
+			// A broken pipe stopped the run first (WatchPipe made the cancel).
+			// That was the first stop, so the next signal is the second: a run
+			// that is already stopping and gets a SIGTERM is one that does not
+			// stop, and the way out of it is the second signal's.
 		case <-done:
 			return
 		}
@@ -177,11 +185,12 @@ func Watch(parent context.Context, w io.Writer, o Options) (context.Context, fun
 // returns EPIPE.
 func WatchPipe(parent context.Context) (ctx context.Context, wrap func(io.Writer) io.Writer, release func()) {
 	ctx, cancel := context.WithCancelCause(parent)
+	latch, _ := parent.Value(latchKey{}).(*stopLatch)
 	ch := make(chan os.Signal, 1)
 	if !signal.Ignored(syscall.SIGPIPE) {
 		signal.Notify(ch, syscall.SIGPIPE)
 	}
-	wrap = func(w io.Writer) io.Writer { return &pipeWriter{w: w, cancel: cancel} }
+	wrap = func(w io.Writer) io.Writer { return &pipeWriter{w: w, cancel: cancel, latch: latch} }
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
@@ -192,16 +201,45 @@ func WatchPipe(parent context.Context) (ctx context.Context, wrap func(io.Writer
 	return ctx, wrap, release
 }
 
-// pipeWriter passes writes through and ends the run on the first EPIPE.
+// latchKey is the context key under which Watch leaves its stopLatch, for a
+// WatchPipe made from that context.
+type latchKey struct{}
+
+// stopLatch is how WatchPipe tells the Watch above it that a stop has already
+// happened. The two cancel different contexts (WatchPipe's is a child of
+// Watch's), so without it Watch's goroutine would still be waiting for a
+// first signal, and the first SIGTERM after a pipe stop would be absorbed as
+// that one instead of counting as the second.
+type stopLatch struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (l *stopLatch) fire() { l.once.Do(func() { close(l.ch) }) }
+
+// pipeWriter passes writes through and ends the run on the first broken pipe.
 type pipeWriter struct {
 	w      io.Writer
 	cancel context.CancelCauseFunc
+	latch  *stopLatch // nil when WatchPipe has no Watch above it
 }
 
 func (p *pipeWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
-	if errors.Is(err, syscall.EPIPE) {
+	if IsBrokenPipe(err) {
 		p.cancel(&Signal{Sig: syscall.SIGPIPE})
+		if p.latch != nil {
+			p.latch.fire()
+		}
 	}
 	return n, err
+}
+
+// IsBrokenPipe says whether err is a write to a pipe whose reader is gone: EPIPE
+// everywhere, and on Windows also ERROR_BROKEN_PIPE and ERROR_NO_DATA, which is
+// what WriteFile returns there and which Go does not translate to EPIPE
+// (recgap2, 2026-12-06). The Windows numbers are not tested on other systems:
+// on Linux 109 is ETOOMANYREFS, and a stranger's errno must not stop a run.
+func IsBrokenPipe(err error) bool {
+	return err != nil && (errors.Is(err, syscall.EPIPE) || osBrokenPipe(err))
 }

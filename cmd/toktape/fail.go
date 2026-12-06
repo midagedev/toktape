@@ -8,7 +8,9 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syscall"
 
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
@@ -53,6 +55,9 @@ type failure struct {
 	// trailer is stderr-only text appended after a blank line — the usage
 	// block, which belongs on a terminal and not in a JSON string.
 	trailer string
+	// noJSON keeps the failure off stdout under -o json: the one failure that
+	// is stdout itself (outputLost).
+	noJSON bool
 }
 
 // exitCodeNames is the closed set of outcomes, name by exit code. The names
@@ -102,7 +107,7 @@ func (c *cli) fail(f failure) int {
 	if f.trailer != "" {
 		fmt.Fprintf(c.stderr, "\n%s", f.trailer)
 	}
-	if c.json {
+	if c.json && !f.noJSON {
 		name := exitCodeNames[f.code]
 		if name == "" {
 			// An exit code with no name is a hole in the contract, not a
@@ -132,6 +137,33 @@ func (c *cli) failf(code int, format string, a ...any) int {
 // rejected.
 func (c *cli) usagef(format string, a ...any) int {
 	return c.failf(exitUsage, format, a...)
+}
+
+// outputLost reports a write of the run's result to stdout that failed after
+// the run finished (recgap2, 2026-12-06), and returns the exit code for it.
+// tapePath is the saved tape, or "" for a path that has none.
+//
+// A broken pipe is exit 6, the code the same pipe breaking mid-run already
+// gives (the interrupted run of watchPipes): the reader went away, and a
+// wrapper that branches on 6 for one must not see 0 for the other. The tape is
+// whole here, not partial, and the line says so. Any other failed write (a
+// full disk under a redirect) is exit 1, as a tape that cannot be written is:
+// "an output that could not be written". Before this the result of fmt.Fprint
+// was dropped, so both ended with exit 0 and a result nobody received.
+//
+// The line goes to stderr only, never through fail's -o json object: stdout is
+// what failed, and an error object appended to a half-written result would
+// break the one-object contract worse than the missing one.
+func (c *cli) outputLost(err error, tapePath string) int {
+	saved := ""
+	if tapePath != "" {
+		saved = "; the run finished and its tape is saved: " + tildePath(tapePath)
+	}
+	if interrupt.IsBrokenPipe(err) {
+		fmt.Fprintf(c.stderr, "toktape: stdout closed (%s) before the result was written%s\n", interrupt.Name(syscall.SIGPIPE), saved)
+		return exitInterrupted
+	}
+	return c.fail(failure{code: exitUsage, msg: fmt.Sprintf("toktape: writing the result to stdout: %v%s", err, saved), noJSON: true})
 }
 
 // usageTextf rejects an invocation and prints the usage block after it, for

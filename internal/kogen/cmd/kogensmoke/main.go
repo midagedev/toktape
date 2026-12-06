@@ -80,6 +80,7 @@ func main() {
 	cfg := config{base: *base, model: *model, maxTokens: *maxTokens, timeout: *timeout, set: set, items: items}
 	var tp *tape.Tape
 	ctx := context.Background()
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
 	if *rescore != "" {
 		old, err := tape.Read(*rescore)
 		if err != nil {
@@ -98,13 +99,25 @@ func main() {
 		var stop func()
 		ctx, stop = interrupt.Watch(ctx, os.Stderr, interrupt.Options{SecondExits: true, Hangup: true})
 		defer stop()
-		tp = run(ctx, &http.Client{}, cfg, os.Stdout)
+		// A dropped ssh with no pty is not a SIGHUP either (recgap2,
+		// 2026-12-06): stdout and stderr lose their reader, and the first item
+		// line after it was a write that killed the process with the graded
+		// items unwritten. A failed write is the same stop, and every line
+		// from here on goes through the wrapped streams, the last ones too:
+		// the handler stays up until main returns, so a stop line written to a
+		// dead stderr cannot turn exit 6 into a signal status.
+		var wrap func(io.Writer) io.Writer
+		var release func()
+		ctx, wrap, release = interrupt.WatchPipe(ctx)
+		defer release()
+		stdout, stderr = wrap(os.Stdout), wrap(os.Stderr)
+		tp = run(ctx, &http.Client{}, cfg, stdout)
 	}
 	cut := interrupt.Reason(ctx)
 	// A signal after the last item changes nothing: the run is whole.
 	interrupted := ctx.Err() != nil && len(tp.Evals) < len(cfg.items)
 	if interrupted && len(tp.Evals) == 0 {
-		fmt.Fprintf(os.Stderr, "kogensmoke: %s before an item was answered; no tape written\n", cut)
+		fmt.Fprintf(stderr, "kogensmoke: %s before an item was answered; no tape written\n", cut)
 		os.Exit(interrupt.ExitCode)
 	}
 	path := *out
@@ -115,7 +128,7 @@ func main() {
 		if err := tape.Write(path, tp); err != nil {
 			fail(1, err)
 		}
-		fmt.Fprintln(os.Stdout, "tape:", path)
+		fmt.Fprintln(stdout, "tape:", path)
 	}
 	if interrupted {
 		// One line: the signal, the items finished, the file.
@@ -123,7 +136,7 @@ func main() {
 		if file == "" {
 			file = "none (no --out)"
 		}
-		fmt.Fprintf(os.Stderr, "kogensmoke: %s after %d of %d items; partial tape %s\n", cut, len(tp.Evals), len(cfg.items), file)
+		fmt.Fprintf(stderr, "kogensmoke: %s after %d of %d items; partial tape %s\n", cut, len(tp.Evals), len(cfg.items), file)
 		os.Exit(interrupt.ExitCode)
 	}
 	if tp.Summary.Eval.Suites[0].Errors > 0 {
