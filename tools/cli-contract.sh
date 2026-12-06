@@ -21,7 +21,17 @@ set -uo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Stubs are signalled by the pids captured when they were spawned, never by a
+# pattern; an early exit leaves none behind.
+pids=()
+cleanup() {
+	if [[ ${#pids[@]} -gt 0 ]]; then
+		kill "${pids[@]}" 2>/dev/null
+		{ wait "${pids[@]}"; } 2>/dev/null
+	fi
+	rm -rf "$work"
+}
+trap cleanup EXIT
 
 if [[ -z ${TOKTAPE:-} ]]; then
 	TOKTAPE="$work/toktape"
@@ -81,6 +91,93 @@ row "--ram-gbs 0 -o json"              --ram-gbs 0 -o json
 row "card <missing> -o json"           card "$work/nope.tape" -o json
 row "log --tsv -o json"                log --out "$runs" --tsv -o json
 row "render <missing>"                render "$work/nope.tape"
+
+# exits 3, 4 and 5 (recgap3, 2026-12-06): each needs a condition the rows above
+# cannot make, so each gets it here. A llama-server stub stands in for the
+# server — it answers /props and /slots and either streams eight tokens and its
+# stop word ("ok") or refuses every generation request with a 500 ("broken").
+# HOME is the work directory, so a run, a render or a publish reads and writes
+# nothing of this machine's (publish keeps "you have seen the warning" in the
+# config under HOME).
+mkdir -p "$work/home" "$work/ok-runs" "$work/broken-runs"
+cat >"$work/stub.py" <<'STUB_PY'
+import http.server, json, sys
+mode, port_file = sys.argv[1:3]
+PROPS = {"model_path": "/models/stub.gguf", "build_info": "b1-stub", "chat_template": "chatml",
+         "total_slots": 1, "default_generation_settings": {"n_ctx": 4096}}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def reply(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Server", "llama.cpp")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path.startswith("/props"):
+            self.reply(PROPS)
+        elif self.path.startswith("/slots"):
+            self.reply([{"id": 0, "is_processing": True, "n_ctx": 4096, "n_past": 12}])
+        else:
+            self.send_error(404)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/apply-template"):
+            return self.reply({"prompt": "hi"})
+        if not self.path.startswith("/v1/chat/completions"):
+            return self.send_error(404)  # the prefill probe's /completion: not served, so skipped
+        if mode == "broken":
+            return self.send_error(500, "stub: every stream refused")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for j in range(8):
+            n, ms = j + 1, (j + 1) * 15.0
+            chunk = {"choices": [{"index": 0, "delta": {"content": " t%d" % j}}],
+                     "timings": {"prompt_n": 12, "prompt_ms": 40.0, "prompt_per_second": 300.0,
+                                 "predicted_n": n, "predicted_ms": ms, "predicted_per_second": n / (ms / 1000)}}
+            self.wfile.write(("data: %s\n\n" % json.dumps(chunk)).encode())
+        self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+srv.daemon_threads = True
+open(port_file, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+STUB_PY
+python3 "$work/stub.py" ok "$work/ok.port" &
+pids+=($!)
+python3 "$work/stub.py" broken "$work/broken.port" &
+pids+=($!)
+for _ in $(seq 1 50); do [[ -s $work/ok.port && -s $work/broken.port ]] && break; sleep 0.1; done
+ok="http://127.0.0.1:$(cat "$work/ok.port")"
+broken="http://127.0.0.1:$(cat "$work/broken.port")"
+
+# 3 streams: the server answered /props and every stream it was sent was refused.
+HOME="$work/home" row "--url <stub: every stream refused> -o json" --url "$broken" --n-predict 8 --out "$work/broken-runs" -o json
+
+# One good run for the next two rows to use.
+HOME="$work/home" "$TOKTAPE" --url "$ok" --n-predict 8 --out "$work/ok-runs" >/dev/null 2>"$work/ok.err"
+tape=$(ls "$work"/ok-runs/*.toktape 2>/dev/null | head -n 1)
+if [[ -z $tape ]]; then
+	echo "cli-contract: the good stub recorded no tape, so rows 4 and 5 have none to use:" >&2
+	cat "$work/ok.err" >&2
+fi
+
+# 4 unavailable: the tape renders, and the encoder it needs is not on this
+# machine. The binary runs with an empty PATH through a wrapper, so the row's
+# own head and tr keep theirs.
+cat >"$work/no-ffmpeg" <<WRAP_SH
+#!/bin/sh
+PATH=/var/empty exec "$TOKTAPE" "\$@"
+WRAP_SH
+chmod +x "$work/no-ffmpeg"
+TOKTAPE="$work/no-ffmpeg" HOME="$work/home" row "render <tape> --mp4, ffmpeg not on PATH" render "$tape" --mp4 "$work/x.mp4"
+
+# 5 publish: the tape is fine and the service it goes to does not answer. --yes
+# answers the first-publish warning, --url names a port nothing listens on.
+HOME="$work/home" row "publish <tape> --url <dead> --yes -o json" publish "$tape" --url "$dead" --yes -o json
 
 # exit 6 needs a run in flight when the signal arrives: a stub that takes the
 # connection and never answers, and a SIGTERM to the binary once it is
@@ -196,11 +293,13 @@ Reading it
        · 5 publish · 6 interrupted
   A non-zero row whose json-code is "-" asked for JSON and got none: that is
   the TTP-71 bug. A row whose json-code is "not-json" is worse.
-  exit 3 (streams) and exit 4 (unavailable) need a server that answers and a
-  box without ffmpeg; both are covered by cmd/toktape/agent_test.go's
-  TestEveryExitCodeIsReachable, which fakes them.
-  exit 5 (publish) needs a service that refuses the upload (cmd/toktape/
-  query_test.go). exit 6 (interrupted) needs a signal sent to a run in
+  exit 3 (streams) is a server that answers /props and refuses every stream,
+  exit 4 (unavailable) a render --mp4 on a machine with no ffmpeg on PATH, and
+  exit 5 (publish) an upload to a service that does not answer: each has its
+  row above, from a stub or a wrapper this script makes, and
+  cmd/toktape/agent_test.go's TestEveryExitCodeIsReachable fakes the first two.
+  A service that answers and refuses the upload (cmd/toktape/query_test.go) is
+  the other way into 5. exit 6 (interrupted) needs a signal sent to a run in
   flight: cmd/toktape/evalsig_test.go (eval) and cmd/toktape/recsig_test.go
   (a recording, SIGTERM / SIGINT / SIGHUP) send real ones. The last row is the
   other way into 6, a stdout and stderr nobody reads any more (an ssh with no
