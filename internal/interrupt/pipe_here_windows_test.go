@@ -2,9 +2,9 @@
 
 package interrupt
 
-// On Windows WriteFile returns ERROR_BROKEN_PIPE or ERROR_NO_DATA for a pipe
-// whose reader closed, and neither is EPIPE.
+// On Windows a write returns ERROR_BROKEN_PIPE, ERROR_NO_DATA or
+// ERROR_PIPE_NOT_CONNECTED for a pipe whose reader closed, and none is EPIPE.
 var (
-	brokenPipeHere    = []error{errorBrokenPipe, errorNoData}
+	brokenPipeHere    = []error{errorBrokenPipe, errorNoData, errorPipeNotConnected}
 	notBrokenPipeHere []error
 )

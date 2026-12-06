@@ -236,10 +236,11 @@ func (p *pipeWriter) Write(b []byte) (int, error) {
 }
 
 // IsBrokenPipe says whether err is a write to a pipe whose reader is gone: EPIPE
-// everywhere, and on Windows also ERROR_BROKEN_PIPE and ERROR_NO_DATA, which is
-// what WriteFile returns there and which Go does not translate to EPIPE
-// (recgap2, 2026-12-06). The Windows numbers are not tested on other systems:
-// on Linux 109 is ETOOMANYREFS, and a stranger's errno must not stop a run.
+// everywhere, and on Windows also ERROR_BROKEN_PIPE, ERROR_NO_DATA and
+// ERROR_PIPE_NOT_CONNECTED, which is what WriteFile returns there and which Go
+// does not translate to EPIPE (recgap2, 2026-12-06; the third recgap3,
+// 2026-12-06). The Windows numbers are not tested on other systems: on Linux
+// 109 is ETOOMANYREFS, and a stranger's errno must not stop a run.
 func IsBrokenPipe(err error) bool {
 	return err != nil && (errors.Is(err, syscall.EPIPE) || osBrokenPipe(err))
 }
