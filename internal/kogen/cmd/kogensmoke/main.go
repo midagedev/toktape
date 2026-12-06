@@ -92,9 +92,11 @@ func main() {
 		}
 		// A signal stops the asking and keeps the finished items (evalsig,
 		// 2026-12-06): before it, the tape was written only when every item
-		// was done, so a TERM threw away every graded item.
+		// was done, so a TERM threw away every graded item. SIGHUP is one of
+		// them (recsig, 2026-12-06): the smoke runs for hours over ssh, and a
+		// dropped connection kept nothing.
 		var stop func()
-		ctx, stop = interrupt.Watch(ctx, os.Stderr, true)
+		ctx, stop = interrupt.Watch(ctx, os.Stderr, interrupt.Options{SecondExits: true, Hangup: true})
 		defer stop()
 		tp = run(ctx, &http.Client{}, cfg, os.Stdout)
 	}

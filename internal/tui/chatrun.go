@@ -46,7 +46,7 @@ func RunChat(ctx context.Context, opts ChatOptions) error {
 		th = ColourTheme()
 	}
 	p := &chatProgram{model: NewChatModel(th), opts: opts, events: opts.Events, w: opts.Width, h: opts.Height, start: opts.Start}
-	teaOpts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithAltScreen()}
+	teaOpts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithAltScreen(), noSignalHandler}
 	if opts.Out != nil {
 		teaOpts = append(teaOpts, tea.WithOutput(opts.Out))
 	}

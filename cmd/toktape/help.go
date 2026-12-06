@@ -30,9 +30,13 @@ func agentsTopic() string {
 The contract
   Every invocation ends in one of a fixed set of exit codes, 0 to 6, listed in
   ` + "`toktape --help`" + `. Branch on the code, never on the message; the messages are
-  for people. 6 (interrupted) is a run you stopped with SIGINT or SIGTERM: an
-  eval run keeps the items it finished in a tape whose warnings say it is
-  partial, and prints one line naming the signal, the items and the file.
+  for people. 6 (interrupted) is a run you stopped with SIGINT, SIGTERM or
+  SIGHUP (a dropped ssh; not under --tui): an eval run keeps the items it
+  finished, a recording keeps the streams it had, each in a tape whose warnings
+  say it is partial ("stopped after 37 tokens on 1 stream: interrupted by
+  SIGTERM"), and one line on stderr names the signal, what was kept and the
+  file. Under -o json stdout still holds exactly one object, the run summary.
+  A stop before anything was kept writes no tape and says so.
   With -o json (or -o jsonl), stdout carries exactly one JSON object either
   way, so there is one parse path and not two.
 

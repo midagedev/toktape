@@ -459,11 +459,14 @@ func recordPlain(ctx context.Context, c *cli, opts recorder.Options, cfg recordC
 	pr.start()
 	tp, err := recorder.Record(ctx, opts)
 	pr.stop()
+	stop, err := keptStop(tp, err)
 	if err != nil {
-		return c.reportRecordError(err, opts.BaseURL != "")
+		return c.reportRecordError(foldSignal(ctx, err), opts.BaseURL != "")
 	}
 
-	arts, err := saveRun(cfg.outDir, tp, cfg.card)
+	// A stopped run's tape is saved as the run's record, but its card is not
+	// made: a partial run is not one to post (recsig, 2026-12-06).
+	arts, err := saveRun(cfg.outDir, tp, cfg.card && stop == nil)
 	if err != nil {
 		if arts.tape == "" {
 			return c.usagef("toktape: %v", err)
@@ -472,6 +475,9 @@ func recordPlain(ctx context.Context, c *cli, opts recorder.Options, cfg recordC
 	}
 	if code := printCard(c, tp, cfg); code != exitOK {
 		return code
+	}
+	if stop != nil {
+		return c.reportStopped(stop, arts)
 	}
 	if !cfg.quiet {
 		fmt.Fprint(c.stderr, shareHint(cfg.outDir, tp, arts))

@@ -166,7 +166,7 @@ Exit codes:
   4  unavailable  this machine lacks something the output needs (ffmpeg)
   5  publish      nothing was published: the service refused or was not
                   reached, or the first-publish question was answered no
-  6  interrupted  a signal stopped the run; eval keeps the items it finished
+  6  interrupted  a signal stopped the run; eval and recordings keep their work
 
 With -o json or -o jsonl every outcome is one JSON object on stdout: the run
 summary on success, {"error":{"code":...}} on failure, code being the name

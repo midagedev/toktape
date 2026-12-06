@@ -99,7 +99,7 @@ Branch on the **exit code**, never on the message text:
 | 3 | streams | the server answered and every stream failed |
 | 4 | unavailable | this machine lacks something the output needs (ffmpeg) |
 | 5 | publish | nothing was published: the service refused or was not reached, or the first-publish question was answered no |
-| 6 | interrupted | SIGINT or SIGTERM stopped the run; `toktape eval` keeps the items it finished in a tape whose `warnings` say it is partial |
+| 6 | interrupted | SIGINT, SIGTERM or SIGHUP (a dropped ssh; not under `--tui`) stopped the run; `toktape eval` keeps the items it finished and a recording keeps the streams it had, each in a tape whose `warnings` say it is partial (`stopped after 37 tokens on 1 stream: interrupted by SIGTERM`); one stderr line names the signal and the file, and under `-o json` stdout still holds one object, the run summary. A stop before anything was kept writes no tape |
 
 With `-o json` or `-o jsonl`, stdout carries exactly one JSON object whether the run
 succeeded or failed, so there is one parse path and not two. A failure

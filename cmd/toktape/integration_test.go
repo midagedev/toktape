@@ -495,15 +495,19 @@ func TestRecordTUIWiring(t *testing.T) {
 	go func() {
 		done <- recordTUI(context.Background(), &cli{stdout: &stdout, stderr: &stderr}, opts, cfg)
 	}()
+	var code int
 	select {
-	case <-done:
+	case code = <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the --tui path did not return")
 	}
 
 	// Whether the run completed or was cut short by the closing screen, it
-	// must not have left the two goroutines waiting on each other.
-	if tapes, _ := filepath.Glob(filepath.Join(dir, "*"+tape.Ext)); len(tapes) == 1 {
+	// must not have left the two goroutines waiting on each other. A run the
+	// closing screen stopped mid-stream keeps its tape and exits 6, without a
+	// card to post (recsig, 2026-12-06); it is the finished run — exit 0 —
+	// that owes the image card and the share block.
+	if tapes, _ := filepath.Glob(filepath.Join(dir, "*"+tape.Ext)); len(tapes) == 1 && code == exitOK {
 		if images, _ := filepath.Glob(filepath.Join(dir, "*.card.png")); len(images) != 1 {
 			t.Errorf("a finished --tui run saved no image card: %v", images)
 		}

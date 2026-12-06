@@ -23,9 +23,9 @@ import (
 )
 
 func main() {
-	// SIGINT and SIGTERM stop the asking and keep the finished episodes
-	// (evalsig, 2026-12-06); a second signal exits at once.
-	ctx, stop := interrupt.Watch(context.Background(), os.Stderr, true)
+	// SIGINT, SIGTERM and SIGHUP (a dropped ssh, recsig 2026-12-06) stop the
+	// asking and keep the finished episodes; a second signal exits at once.
+	ctx, stop := interrupt.Watch(context.Background(), os.Stderr, interrupt.Options{SecondExits: true, Hangup: true})
 	err := run(ctx)
 	stop()
 	if err != nil {

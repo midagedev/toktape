@@ -76,7 +76,9 @@ func runPlay(ctx context.Context, c *cli, args []string) int {
 		ref:     ref,
 		verify:  *verify,
 	}
-	if _, err := tea.NewProgram(p, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithOutput(c.stdout)).Run(); err != nil {
+	// No signal handler of the screen's own: the context ends on a signal and
+	// closes it (tui.noSignalHandler says why a second listener deadlocks).
+	if _, err := tea.NewProgram(p, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithOutput(c.stdout), tea.WithoutSignalHandler()).Run(); err != nil {
 		if ctx.Err() != nil {
 			return exitOK
 		}

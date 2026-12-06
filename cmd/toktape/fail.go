@@ -157,7 +157,13 @@ func (c *cli) usageTextf(text, format string, a ...any) int {
 // "pass --url" — so the sentence says what was looked at and what to do, and
 // takes the list from server.DefaultCandidates rather than repeating it.
 func (c *cli) reportRecordError(err error, urlGiven bool) int {
+	var stop *recorder.Interrupted
 	switch {
+	case errors.As(err, &stop):
+		// The caller stopped the run before any stream answered (recsig,
+		// 2026-12-06): nothing failed, so no hint about the server. A stop that
+		// kept streams comes with its tape and never gets here.
+		return c.failf(exitInterrupted, "toktape: %v; no tape written", stop)
 	case errors.Is(err, recorder.ErrUnreachable):
 		hint := fmt.Sprintf("no server on the ports toktape probes (%s); start a llama-server, or name yours with --url http://host:port",
 			server.DefaultPorts())

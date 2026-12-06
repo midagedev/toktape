@@ -52,7 +52,7 @@ func Run(ctx context.Context, opts Options) error {
 		w:      opts.Width,
 		h:      opts.Height,
 	}
-	teaOpts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithAltScreen()}
+	teaOpts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithAltScreen(), noSignalHandler}
 	if opts.Out != nil {
 		teaOpts = append(teaOpts, tea.WithOutput(opts.Out))
 	}
@@ -70,6 +70,17 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	return nil
 }
+
+// noSignalHandler is every screen's answer to SIGINT and SIGTERM: none of its
+// own (recsig, 2026-12-06). The process's signals are the caller's —
+// internal/interrupt turns the first into a cancelled context — and the screen
+// already closes, restoring the terminal, when its context ends. bubbletea's
+// own handler is a second listener for the same signal, and a deadly one:
+// v1.3.10 sends its quit message with a bare `p.msgs <- msg`, so when the
+// context's cancel wins the race the run loop has already left, the send never
+// completes, and shutdown waits on the handler for ever. Measured: 2 of 40
+// signalled runs of a recording on the screen never returned.
+var noSignalHandler = tea.WithoutSignalHandler()
 
 // tickMsg advances the clip time and carries nothing else. The redraw tick
 // changes no state: if it did, a replay at a different frame rate would draw a

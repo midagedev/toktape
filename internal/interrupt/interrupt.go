@@ -1,12 +1,19 @@
-// Package interrupt owns how a long run reacts to SIGINT and SIGTERM
-// (evalsig, 2026-12-06).
+// Package interrupt owns how a long run reacts to SIGINT, SIGTERM and, where
+// the run opts in, SIGHUP (evalsig, 2026-12-06; recsig, 2026-12-06).
 //
 // A suite run (toktape eval, the kogen and agent smokes) writes its tape only
 // when it ends, so a signal that killed the process threw away every finished
-// item. Watch turns the first signal into a cancelled context whose cause
-// names the signal; the run stops asking, keeps what it has, and writes a
-// tape that says it is partial. A second signal is the way out of a run that
-// does not stop: it ends the process at once.
+// item; a recording did the same with its streams. Watch turns the first
+// signal into a cancelled context whose cause names the signal; the run stops
+// asking, keeps what it has, and writes a tape that says it is partial. A
+// second signal is the way out of a run that does not stop: it ends the
+// process at once.
+//
+// SIGHUP is a dropped ssh: the terminal is gone and the kernel hangs up on the
+// process. It is a stop like the others for a run that only writes lines and
+// files (Options.Hangup). A run that owns the screen leaves it alone: its
+// terminal is the thing that went away, and the restore it does on a normal
+// stop has nothing left to restore.
 //
 // The exit code is part of the CLI contract: toktape --help names it
 // "interrupted", and the smokes use the same number.
@@ -47,6 +54,8 @@ func Name(sig os.Signal) string {
 		return "SIGINT"
 	case syscall.SIGTERM:
 		return "SIGTERM"
+	case syscall.SIGHUP:
+		return "SIGHUP"
 	}
 	return sig.String()
 }
@@ -73,18 +82,34 @@ func Reason(ctx context.Context) string {
 // Exit ends the process on a second signal. A variable so a test can see it.
 var Exit = os.Exit
 
-// Watch returns a context cancelled by the first SIGINT or SIGTERM, with a
-// *Signal as its cause, and the func that releases the handler (call it when
-// the run is over: after it, a signal kills the process again).
-//
-// With secondExits, a second signal while the first is still being handled
-// says so on w and ends the process at once with ExitCode, writing nothing
-// more. Without it a second signal is absorbed as the first was, which is what
-// a terminal UI wants: it restores the screen on its own way out.
-func Watch(parent context.Context, w io.Writer, secondExits bool) (context.Context, func()) {
+// Options says which signals Watch takes and what a second one does.
+type Options struct {
+	// SecondExits: a second signal while the first is still being handled
+	// says so on the writer and ends the process at once with ExitCode,
+	// writing nothing more. Without it a second signal is absorbed as the
+	// first was, which is what a terminal UI wants: it restores the screen on
+	// its own way out.
+	SecondExits bool
+	// Hangup adds SIGHUP to the signals that stop the run. Only for a run that
+	// writes lines and files and never holds the screen (see the package
+	// comment). A process started with SIGHUP ignored (nohup) keeps ignoring
+	// it: Notify would otherwise replace nohup's word with a stop, and a run
+	// someone detached on purpose would end when the terminal closed.
+	Hangup bool
+}
+
+// Watch returns a context cancelled by the first SIGINT or SIGTERM (and SIGHUP
+// with Options.Hangup), with a *Signal as its cause, and the func that
+// releases the handler (call it when the run is over: after it, a signal kills
+// the process again).
+func Watch(parent context.Context, w io.Writer, o Options) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	ch := make(chan os.Signal, 2)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if o.Hangup && !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	signal.Notify(ch, sigs...)
 	done := make(chan struct{})
 	go func() {
 		select {
@@ -93,7 +118,7 @@ func Watch(parent context.Context, w io.Writer, secondExits bool) (context.Conte
 		case <-done:
 			return
 		}
-		if !secondExits {
+		if !o.SecondExits {
 			return
 		}
 		select {

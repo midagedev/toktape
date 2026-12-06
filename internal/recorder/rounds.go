@@ -161,6 +161,9 @@ func (r *run) recordRounds(ctx context.Context) (*tape.Tape, error) {
 	if r.opts.Progress != nil {
 		r.opts.Progress(Event{Kind: EventDone, Stream: -1, Streams: r.opts.Concurrency, Summary: &t.Summary})
 	}
+	if r.stopped != nil {
+		return t, r.stopped
+	}
 	return t, nil
 }
 
@@ -170,8 +173,11 @@ func (r *run) recordRounds(ctx context.Context) (*tape.Tape, error) {
 //
 // A round in which every stream failed is kept — its records carry the error —
 // and the run goes on to the next round. Only a run in which every round failed
-// is ErrAllStreamsFailed. A cancelled context stops the run between rounds:
-// the rounds already sent are reduced and a warning says where it stopped.
+// is ErrAllStreamsFailed. A cancelled context stops the run: the streams the
+// round in flight had are kept as a clock's cut keeps them, the rounds not yet
+// sent are not sent, and the tape's marker says where it stopped (Interrupted,
+// recsig 2026-12-06; before it the in-flight round's streams were failures and
+// a stop in round 1 was ErrAllStreamsFailed).
 //
 // The run's clock (TTP-76) spans every round, not each round separately,
 // because the budget is a statement about the run: `--for 20s` over a
@@ -185,6 +191,7 @@ func (r *run) streamRounds(ctx context.Context, rounds [][]server.StreamRequest)
 	n := r.opts.Concurrency
 	st := newState(n*len(rounds), sampler, r.opts.Progress)
 	st.perRound, st.streams = n, n
+	st.caller = ctx
 
 	var (
 		recs         = make([]tape.RequestRecord, 0, n*len(rounds))
@@ -201,10 +208,13 @@ func (r *run) streamRounds(ctx context.Context, rounds [][]server.StreamRequest)
 		marked   int
 		cutAfter int
 		// cancelledAfter is the round count sent before a cancellation, 0 when
-		// the run was not cancelled. The warning is emitted after the sampler
-		// stops: r.warn calls Progress, and Options.Progress promises calls
-		// serialised with the sampler's own events (lead, 2026-09-13).
-		cancelledAfter int
+		// the run was not cancelled, and stoppedStreams how many streams the
+		// caller's stop ended in the round in flight. Either one makes the run
+		// an interrupted one; a stop between two rounds ends no stream. The
+		// marker is emitted after the sampler stops: r.warn calls Progress,
+		// and Options.Progress promises calls serialised with the sampler's
+		// own events (lead, 2026-09-13).
+		cancelledAfter, stoppedStreams int
 	)
 	r.roundNames = nil
 	for k, reqs := range rounds {
@@ -233,6 +243,13 @@ func (r *run) streamRounds(ctx context.Context, rounds [][]server.StreamRequest)
 			// live is indexed run-wide (g = round*N + i); got is this round's.
 			marked += markCut(got, live[base:])
 		}
+		// And the caller's stop, the same way: a round whose live streams the
+		// stop cut is a round that answered what it had.
+		if ctx.Err() != nil {
+			if stopped := st.stoppedSnapshot(); base <= len(stopped) {
+				stoppedStreams += markStopped(got, stopped[base:])
+			}
+		}
 		recs = append(recs, got...)
 		r.roundNames = append(r.roundNames, name)
 		if err != nil && allFailed(got) {
@@ -253,12 +270,16 @@ func (r *run) streamRounds(ctx context.Context, rounds [][]server.StreamRequest)
 	if cutAfter > 0 {
 		r.warn("the run's budget ran out after round %d of %d", cutAfter, len(rounds))
 	}
-	if cancelledAfter > 0 {
-		r.warn("run cancelled after round %d of %d", cancelledAfter, len(rounds))
-	}
+	stoppedRun := stoppedStreams > 0 || cancelledAfter > 0
 
 	if failed == len(r.roundNames) {
+		if stoppedRun {
+			return nil, nil, interruptedBy(ctx, recs, len(rounds), len(r.roundNames))
+		}
 		return nil, nil, fmt.Errorf("%w: every round failed: %v", ErrAllStreamsFailed, firstErr)
+	}
+	if stoppedRun {
+		r.noteStopped(interruptedBy(ctx, recs, len(rounds), len(r.roundNames)))
 	}
 	st.applyDeltas(recs)
 	return recs, st, nil

@@ -51,7 +51,7 @@ func TestWatchCancelsWithTheSignalAsCause(t *testing.T) {
 	}{{syscall.SIGTERM, "SIGTERM"}, {syscall.SIGINT, "SIGINT"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			survive(t)
-			ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+			ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{})
 			defer stop()
 			if Cause(ctx) != nil || Reason(ctx) != "interrupted" {
 				t.Fatalf("a live context: cause %v, reason %q", Cause(ctx), Reason(ctx))
@@ -69,7 +69,7 @@ func TestWatchCancelsWithTheSignalAsCause(t *testing.T) {
 }
 
 func TestStopWithoutASignalIsNotASignal(t *testing.T) {
-	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, true)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{SecondExits: true})
 	stop()
 	stop() // twice is fine
 	if ctx.Err() == nil || Cause(ctx) != nil || Reason(ctx) != "interrupted" {
@@ -102,7 +102,7 @@ func TestSecondSignalExitsAtOnce(t *testing.T) {
 	survive(t)
 	spy := spyOnExit(t)
 	var out bytes.Buffer
-	ctx, stop := Watch(context.Background(), &out, true)
+	ctx, stop := Watch(context.Background(), &out, Options{SecondExits: true})
 	defer stop()
 
 	send(t, syscall.SIGTERM)
@@ -132,7 +132,7 @@ func TestSecondSignalExitsAtOnce(t *testing.T) {
 func TestSecondSignalIsAbsorbedWithoutTheOptIn(t *testing.T) {
 	survive(t)
 	spy := spyOnExit(t)
-	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{})
 	defer stop()
 	send(t, syscall.SIGTERM)
 	waitDone(t, ctx)
@@ -156,7 +156,7 @@ func TestARequestCutByASignalIsStillCanceled(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
-	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, false)
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{})
 	defer stop()
 	errc := make(chan error, 1)
 	go func() {
@@ -179,5 +179,80 @@ func TestARequestCutByASignalIsStillCanceled(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the request was not cut off")
+	}
+}
+
+// SIGHUP is a dropped ssh (recsig, 2026-12-06). With Options.Hangup it stops
+// the run like the other two and the cause names it; without it the run does
+// not take the signal at all.
+
+func TestHangupStopsARunThatOptedIn(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("SIGHUP is ignored in this test process (nohup), so Watch rightly leaves it alone")
+	}
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(guard) })
+
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{Hangup: true})
+	defer stop()
+	send(t, syscall.SIGHUP)
+	waitDone(t, ctx)
+	if c := Cause(ctx); c == nil || c.Sig != syscall.SIGHUP {
+		t.Errorf("cause %v, want SIGHUP", c)
+	}
+	if got, want := Reason(ctx), "interrupted by SIGHUP"; got != want {
+		t.Errorf("reason %q, want %q", got, want)
+	}
+	if !errors.Is(context.Cause(ctx), context.Canceled) {
+		t.Error("a hangup does not unwrap to context.Canceled")
+	}
+}
+
+func TestHangupIsLeftAloneWithoutTheOptIn(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("SIGHUP is ignored in this test process (nohup)")
+	}
+	// The guard keeps the test binary alive when nobody else takes the signal
+	// (the default would end it); it is not Watch.
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(guard) })
+
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{})
+	defer stop()
+	send(t, syscall.SIGHUP)
+	select {
+	case <-guard:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guard never saw the signal")
+	}
+	select {
+	case <-ctx.Done():
+		t.Errorf("a run that did not opt in was stopped by SIGHUP: %v", Cause(ctx))
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestHangupStaysIgnoredUnderNohup: a process started with SIGHUP ignored
+// (nohup) keeps ignoring it. signal.Notify would replace the ignore with a
+// handler, and a run someone detached on purpose would stop when the terminal
+// closed.
+func TestHangupStaysIgnoredUnderNohup(t *testing.T) {
+	signal.Ignore(syscall.SIGHUP)
+	t.Cleanup(func() { signal.Reset(syscall.SIGHUP) })
+	if !signal.Ignored(syscall.SIGHUP) {
+		t.Skip("this platform does not report an ignored SIGHUP")
+	}
+	ctx, stop := Watch(context.Background(), &bytes.Buffer{}, Options{Hangup: true})
+	defer stop()
+	if !signal.Ignored(syscall.SIGHUP) {
+		t.Fatal("Watch took over a SIGHUP the process was started ignoring")
+	}
+	send(t, syscall.SIGHUP)
+	select {
+	case <-ctx.Done():
+		t.Errorf("an ignored SIGHUP stopped the run: %v", Cause(ctx))
+	case <-time.After(300 * time.Millisecond):
 	}
 }

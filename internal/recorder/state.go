@@ -62,6 +62,19 @@ type state struct {
 	// is also what makes cutSnapshot exact.
 	started, ended []bool
 
+	// caller is the context the run's caller holds, and stopped[i] says
+	// stream i ended while it was already done (recsig, 2026-12-06): the
+	// caller's stop — a signal, a screen closed — is what ended that stream,
+	// and not the server, the clock or the stream itself. The test is made on
+	// the stream's own goroutine, in OnEnd, after the read loop returned, so
+	// it cannot race the cancel the way a snapshot taken by a watcher
+	// goroutine could: a stream the cancel ended sees a done context there,
+	// always. The clock's own context is derived from caller and never the
+	// other way round, so a stream the clock cut is not marked. nil caller
+	// (a chat session, a probe) marks nothing.
+	caller  context.Context
+	stopped []bool
+
 	// slotsDead latches a /slots route that answered with an error (a server
 	// started with --no-slots returns 501), so the poll is not retried every
 	// interval for the length of the run.
@@ -81,6 +94,7 @@ func newState(n int, sampler procmon.FaultSampler, progress func(Event)) *state 
 		firstIdx:  make([]int, n),
 		started:   make([]bool, n),
 		ended:     make([]bool, n),
+		stopped:   make([]bool, n),
 		progress:  progress,
 		streams:   n,
 	}
@@ -118,6 +132,7 @@ func (st *state) hooks(i int) server.StreamHooks {
 			st.mu.Lock()
 			if i < len(st.ended) {
 				st.ended[i] = true
+				st.stopped[i] = st.caller != nil && st.caller.Err() != nil
 			}
 			st.mu.Unlock()
 		},
@@ -157,6 +172,7 @@ func (st *state) grow(n int) {
 		st.firstIdx = append(st.firstIdx, -1)
 		st.started = append(st.started, false)
 		st.ended = append(st.ended, false)
+		st.stopped = append(st.stopped, false)
 	}
 }
 
@@ -217,6 +233,14 @@ func (st *state) cutSnapshot() []bool {
 		live[i] = st.started[i] && !st.ended[i]
 	}
 	return live
+}
+
+// stoppedSnapshot is which streams the caller's stop ended, by run-wide index.
+// Read it after the streams are done.
+func (st *state) stoppedSnapshot() []bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return append([]bool(nil), st.stopped...)
 }
 
 // applyDeltas writes the recorded per-token major-fault deltas back into the

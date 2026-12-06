@@ -66,18 +66,25 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 	type result struct {
 		tp   *tape.Tape
 		arts artifacts
+		stop *recorder.Interrupted
 		err  error
 	}
 	res := make(chan result, 1)
 	go func() {
 		defer close(events)
 		tp, err := recorder.Record(ctx, opts)
+		// A stop that kept streams comes with its tape (recsig, 2026-12-06):
+		// the screen is closing, by q or by a signal, and the run's result is
+		// still saved and printed behind it. The signal is read here, before
+		// the caller cancels the context a second time for its own reasons.
+		stop, err := keptStop(tp, err)
 		if err != nil {
+			err = foldSignal(ctx, err)
 			send(tui.Event{Kind: tui.EventError, T: time.Since(start), Stream: -1, Err: err})
 			res <- result{err: err}
 			return
 		}
-		arts, saveErr := saveRun(cfg.outDir, tp, cfg.card)
+		arts, saveErr := saveRun(cfg.outDir, tp, cfg.card && stop == nil)
 		if saveErr != nil {
 			send(tui.Event{Kind: tui.EventError, T: time.Since(start), Stream: -1, Err: saveErr})
 		}
@@ -88,7 +95,7 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 			Tape:     tp,
 			TapePath: tildePath(arts.tape),
 		})
-		res <- result{tp: tp, arts: arts, err: saveErr}
+		res <- result{tp: tp, arts: arts, stop: stop, err: saveErr}
 	}()
 
 	screenErr := tui.Run(ctx, tui.Options{
@@ -110,6 +117,9 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 	// the run's own output would have been.
 	if code := printCard(c, r.tp, cfg); code != exitOK {
 		return code
+	}
+	if r.stop != nil {
+		return c.reportStopped(r.stop, r.arts)
 	}
 	if !cfg.quiet {
 		fmt.Fprint(c.stderr, shareHint(cfg.outDir, r.tp, r.arts))

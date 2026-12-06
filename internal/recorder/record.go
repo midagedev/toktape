@@ -107,6 +107,10 @@ type run struct {
 	// type, because run already has a probe method — the attach gate.
 	// It is reduced into the summary whole; the run's requests never see it.
 	prefill *tape.ProbeSummary
+	// stopped is set when the caller's context ended streams that were in
+	// flight and some stream still answered (recsig, 2026-12-06): the tape
+	// carries its marker and Record returns it beside the tape.
+	stopped *Interrupted
 	// mode is RunSummary.Mode: "" for a benchmark run, tape.ModeChat for a
 	// chat session (2026-09-24). Stamped on the attached summary and the
 	// reduced one, so a screen knows what it is drawing from the first event.
@@ -120,6 +124,15 @@ type run struct {
 // a server that cannot be reached (ErrUnreachable) and a run in which no
 // stream produced a record (ErrAllStreamsFailed). A run the clock cut is not
 // one of them — it is a run, and the tape says the clock ended it (TTP-76).
+//
+// A run the caller stops while its streams are in flight (ctx cancelled: a
+// signal, the screen closed) is not one either (recsig, 2026-12-06). The
+// streams so far are kept like a clock's cut, and Record returns the tape
+// together with an *Interrupted: the tape's Warnings carry its Marker, and a
+// caller that saves the tape and then reports the stop owes both. With no
+// stream answered there is no tape and the *Interrupted comes alone. A stop
+// before the first request (attach, the probes, the plan) is still the error
+// of the step it cut short.
 func Record(ctx context.Context, opts Options) (*tape.Tape, error) {
 	opts = opts.normalize()
 	if err := checkEngineKind(opts.EngineKind); err != nil {
@@ -209,6 +222,9 @@ func Record(ctx context.Context, opts Options) (*tape.Tape, error) {
 	t := r.reduce(recs, st, startedAt, finishedAt)
 	if opts.Progress != nil {
 		opts.Progress(Event{Kind: EventDone, Stream: -1, Streams: opts.Concurrency, Summary: &t.Summary})
+	}
+	if r.stopped != nil {
+		return t, r.stopped
 	}
 	return t, nil
 }
@@ -1334,6 +1350,7 @@ func (r *run) stream(ctx context.Context, reqs []server.StreamRequest) ([]tape.R
 	defer closeSampler()
 
 	st := newState(len(reqs), sampler, r.opts.Progress)
+	st.caller = ctx
 	for i := range reqs {
 		st.beginStream(i)
 		st.notify(Event{
@@ -1375,14 +1392,37 @@ func (r *run) stream(ctx context.Context, reqs []server.StreamRequest) ([]tape.R
 			r.cutAt = at
 		}
 	}
+	// The caller's stop the same way, and for the same reason: before the run
+	// is judged, so that a SIGTERM in the middle of a stream is a run that
+	// stopped and not a server that failed every stream.
+	stoppedStreams := 0
+	if ctx.Err() != nil {
+		stoppedStreams = markStopped(recs, st.stoppedSnapshot())
+	}
 	if allFailed(recs) {
+		if stoppedStreams > 0 {
+			return nil, nil, interruptedBy(ctx, recs, 0, 0)
+		}
 		if err == nil {
 			err = errors.New(recs[0].Error)
 		}
 		return nil, nil, fmt.Errorf("%w: %v", ErrAllStreamsFailed, err)
 	}
+	if stoppedStreams > 0 {
+		r.noteStopped(interruptedBy(ctx, recs, 0, 0))
+	}
 	st.applyDeltas(recs)
 	return recs, st, nil
+}
+
+// noteStopped records that the caller's stop cut the run short: the marker
+// goes into the tape's warnings and Record returns the stop beside the tape.
+// It does not go through warn, which also tells Progress: the caller that
+// stopped the run is told once, by the one line it prints for the stop, and a
+// live "!" line saying the same thing above it would be the stop twice.
+func (r *run) noteStopped(e *Interrupted) {
+	r.stopped = e
+	r.warnings = append(r.warnings, e.Marker())
 }
 
 // openSampler opens the process sampler when the server process is local, and

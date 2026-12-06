@@ -39,6 +39,18 @@ func TestMain(m *testing.M) {
 // Now the tape holds exactly the k finished items, says it is partial, one
 // line names the signal, the items and the file, and the exit code is 6.
 func TestSIGTERMKeepsTheFinishedItems(t *testing.T) {
+	signalKeepsTheFinishedItems(t, syscall.SIGTERM, "SIGTERM")
+}
+
+// TestSIGHUPKeepsTheFinishedItems (recsig, 2026-12-06): the smoke runs for
+// hours over ssh, and a dropped connection hangs the process up. It is a stop
+// like SIGTERM: red with SIGHUP out of Watch's set, where the child dies by
+// the signal and writes nothing.
+func TestSIGHUPKeepsTheFinishedItems(t *testing.T) {
+	signalKeepsTheFinishedItems(t, syscall.SIGHUP, "SIGHUP")
+}
+
+func signalKeepsTheFinishedItems(t *testing.T, sig syscall.Signal, name string) {
 	const k = 4
 	n := len(kogen.Items())
 	var proc atomic.Pointer[os.Process]
@@ -51,7 +63,7 @@ func TestSIGTERMKeepsTheFinishedItems(t *testing.T) {
 			_, _ = w.Write(chat("봄이 왔습니다. 꽃이 핍니다. 새가 웁니다.", "stop"))
 		case i == k+1:
 			// the item in flight: signal the child, then hang until it goes away
-			if err := proc.Load().Signal(syscall.SIGTERM); err != nil {
+			if err := proc.Load().Signal(sig); err != nil {
 				t.Error(err)
 			}
 			select {
@@ -94,7 +106,7 @@ func TestSIGTERMKeepsTheFinishedItems(t *testing.T) {
 			t.Errorf("item %d: index %d, error %q", i, r.Index, r.Error)
 		}
 	}
-	marker := fmt.Sprintf("stopped after %d of %d items: interrupted by SIGTERM", k, n)
+	marker := fmt.Sprintf("stopped after %d of %d items: interrupted by %s", k, n, name)
 	if len(tp.Summary.Warnings) != 1 || tp.Summary.Warnings[0] != marker {
 		t.Errorf("warnings %q, want [%q]", tp.Summary.Warnings, marker)
 	}
@@ -104,7 +116,7 @@ func TestSIGTERMKeepsTheFinishedItems(t *testing.T) {
 			lines = append(lines, l)
 		}
 	}
-	want := fmt.Sprintf("kogensmoke: interrupted by SIGTERM after %d of %d items; partial tape %s", k, n, path)
+	want := fmt.Sprintf("kogensmoke: interrupted by %s after %d of %d items; partial tape %s", name, k, n, path)
 	if len(lines) != 1 || lines[0] != want {
 		t.Errorf("the stop line(s) %q, want one: %q", lines, want)
 	}

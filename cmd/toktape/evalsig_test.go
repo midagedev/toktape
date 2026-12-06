@@ -48,7 +48,7 @@ func evalData12(t *testing.T) string {
 func survivingSignals(t *testing.T) {
 	t.Helper()
 	guard := make(chan os.Signal, 4)
-	signal.Notify(guard, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(guard, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	t.Cleanup(func() { signal.Stop(guard) })
 }
 
@@ -57,6 +57,13 @@ func survivingSignals(t *testing.T) {
 // which is the item in flight when the run is stopped. cancelled is true once
 // that client is gone; asked counts every chat request that arrived.
 func signalServer(t *testing.T, k int32) (srv *httptest.Server, asked *atomic.Int32, cancelled *atomic.Bool) {
+	t.Helper()
+	return signalServerWith(t, k, syscall.SIGTERM)
+}
+
+// signalServerWith is signalServer with the signal it sends named (recsig,
+// 2026-12-06: SIGHUP stops an eval run too).
+func signalServerWith(t *testing.T, k int32, sig syscall.Signal) (srv *httptest.Server, asked *atomic.Int32, cancelled *atomic.Bool) {
 	t.Helper()
 	asked, cancelled = new(atomic.Int32), new(atomic.Bool)
 	mux := http.NewServeMux()
@@ -72,7 +79,7 @@ func signalServer(t *testing.T, k int32) (srv *httptest.Server, asked *atomic.In
 		// The request body is read to its end first: a Go server notices a
 		// client that went away only after it has read the whole body.
 		_, _ = io.Copy(io.Discard, r.Body)
-		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
 			t.Error(err)
 		}
 		select {
