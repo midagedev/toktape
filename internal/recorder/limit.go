@@ -2,10 +2,10 @@ package recorder
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -374,6 +374,14 @@ func (c *clock) stop() {
 // live[i] was taken the instant before the cancel, so a stream can have reached
 // its own finish chunk in between. One that did carries a FinishReason and is
 // left alone: the server's word outranks our snapshot.
+//
+// The same instant lets a stream fail on its own: its connection dropped or an
+// error event arrived just before the cancel, and it is still in the snapshot.
+// Clearing that Error would put a real failure ("the server may have crashed")
+// into a tape that says the budget ended the stream, so only a stream whose
+// Error is the cancel (cancelOrClean, the rule markStopped applies) is marked;
+// any other keeps its Error and its place among the failed streams
+// (recgap3, 2026-12-06).
 func markCut(recs []tape.RequestRecord, live []bool) int {
 	n := 0
 	for i := range recs {
@@ -384,6 +392,9 @@ func markCut(recs []tape.RequestRecord, live []bool) int {
 			keepFinished(&recs[i])
 			continue
 		}
+		if !cancelOrClean(&recs[i]) {
+			continue
+		}
 		recs[i].Prompt.Cut = true
 		recs[i].Error = ""
 		n++
@@ -391,13 +402,17 @@ func markCut(recs []tape.RequestRecord, live []bool) int {
 	return n
 }
 
-// cancelledStreamPrefix opens the Error internal/server writes for a stream
-// the client cancelled (midStreamReadError): "server: the stream was cancelled
-// after 3 tokens: context canceled", with the cause the context had at the end
-// of the sentence. It is the only spelling of a cancel the records carry, and
-// the stop tests send a real cancel through a real stream, so a change to the
-// words there turns them red.
-const cancelledStreamPrefix = "server: the stream was cancelled after "
+// cancelOrClean says whether a stream's Error, if it has one, is the cancel the
+// stop or the clock made rather than a failure of the stream's own: no Error, or
+// the one spelling of a cancel internal/server writes for every stream the
+// client cancelled (server.CancelledPrefix, "server: the stream was cancelled
+// after 3 tokens: context canceled", or "... before a token arrived: ..." when
+// no token had). It is the one rule markCut, markStopped and keepFinished share
+// (recgap3, 2026-12-06): a stream that carries anything else failed before the
+// cancel reached it, and the run is judged on that.
+func cancelOrClean(r *tape.RequestRecord) bool {
+	return r.Error == "" || server.IsCancelled(r.Error)
+}
 
 // keepFinished clears the Error of a stream that has the server's finish word
 // and no failure but the cancel that came after it (recgap, 2026-12-06). The
@@ -409,7 +424,7 @@ const cancelledStreamPrefix = "server: the stream was cancelled after "
 // ended. A stream that failed in any other way after its finish word (the
 // connection dropped, an error event) keeps its Error.
 func keepFinished(r *tape.RequestRecord) {
-	if r.Prompt.FinishReason != "" && strings.HasPrefix(r.Error, cancelledStreamPrefix) {
+	if r.Prompt.FinishReason != "" && server.IsCancelled(r.Error) {
 		r.Error = ""
 	}
 }

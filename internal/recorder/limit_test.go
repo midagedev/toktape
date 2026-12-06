@@ -108,9 +108,9 @@ func TestEveryRequestCarriesACap(t *testing.T) {
 // record, which says two different things about how it ended.
 func TestMarkCutLeavesTheServersWordAlone(t *testing.T) {
 	recs := []tape.RequestRecord{
-		{Error: "server: stream: read: context canceled"},                               // cut
+		{Error: cancelled(7, "context canceled")},                                       // cut
 		{Prompt: tape.PromptRecord{FinishReason: "stop"}},                               // finished in the window
-		{Error: "server: stream: read: context canceled"},                               // cut
+		{Error: cancelled(0, "context canceled")},                                       // cut
 		{Prompt: tape.PromptRecord{FinishReason: "length"}, Error: "should not matter"}, // finished earlier
 	}
 	live := []bool{true, true, true, false}

@@ -2,18 +2,29 @@ package recorder
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
+
+// cancelled is the Error a stream the client cancelled carries, as
+// internal/server writes it: the prefix, then how far the stream had got.
+func cancelled(tokens int, cause string) string {
+	if tokens == 0 {
+		return server.CancelledPrefix + " before a token arrived: " + cause
+	}
+	return server.CancelledPrefix + " after " + strconv.Itoa(tokens) + " tokens: " + cause
+}
 
 // markStopped keeps what the caller's stop cut off, and nothing else.
 func TestMarkStopped(t *testing.T) {
 	tok := func(n int) []tape.TokenEvent { return make([]tape.TokenEvent, n) }
 	recs := []tape.RequestRecord{
-		{Index: 0, Tokens: tok(5), Error: cancelledStreamPrefix + "5 tokens: interrupted by SIGTERM"}, // cut by the stop, tokens
-		{Index: 1, Error: "context canceled"},                                                                        // cut by the stop, no tokens
+		{Index: 0, Tokens: tok(5), Error: cancelled(5, "interrupted by SIGTERM")},                                    // cut by the stop, tokens
+		{Index: 1, Error: cancelled(0, "interrupted by SIGTERM")},                                                    // cut by the stop, no tokens
 		{Index: 2, Tokens: tok(9), Prompt: tape.PromptRecord{FinishReason: "stop"}},                                  // finished first: the server's word stands
 		{Index: 3, Tokens: tok(2), Error: "connection reset"},                                                        // failed on its own, before the stop
 		{Index: 4, Tokens: tok(4), Error: "context canceled", Prompt: tape.PromptRecord{Cut: true}},                  // the clock's, already marked
@@ -78,6 +89,112 @@ func TestMarkStoppedLeavesAFailureOfItsOwnThatEndedAfterTheStop(t *testing.T) {
 	}
 	if !allFailed(recs) {
 		t.Error("a run whose every stream failed on its own is a failed run, and the stop made no stream of it a kept one")
+	}
+}
+
+// A stream with no token is the stop's only if its Error is the cancel
+// (recgap3, 2026-12-06). markStopped counted every zero-token stream the stop
+// reached as ended, so a stream that was refused, or whose connection failed, a
+// moment before the signal made the run "interrupted before a stream answered":
+// the failure was never reported, and the hint said nothing of the server.
+// These streams end with the caller's context already done, like any that
+// failed within the window before the stop; they keep their Error, are not
+// counted among the ones the stop ended, and a run of them is a failed run.
+//
+// FAIL-first: with the zero-token streams counted ended again (the cancel check
+// only in front of the markCut of a stream with tokens) ended is 3, the first
+// case reads as a stop and the run is not judged failed.
+func TestMarkStoppedLeavesAZeroTokenFailureOfItsOwn(t *testing.T) {
+	recs := []tape.RequestRecord{
+		{Index: 0, Error: "server: POST /v1/chat/completions: 500 Internal Server Error: no"},
+		{Index: 1, Error: `server: POST /v1/chat/completions: Post "http://127.0.0.1:1/v1/chat/completions": dial tcp 127.0.0.1:1: connect: connection refused`},
+		{Index: 2, Error: "stream ended without a finish chunk"},
+	}
+	want := []string{recs[0].Error, recs[1].Error, recs[2].Error}
+
+	ended := markStopped(recs, []bool{true, true, true})
+
+	if ended != 0 {
+		t.Errorf("ended = %d, want 0: none of these streams was ended by the stop", ended)
+	}
+	for i := range recs {
+		if recs[i].Prompt.Cut || recs[i].Error != want[i] {
+			t.Errorf("stream %d failed on its own and was rewritten: cut %v, error %q, want %q", i, recs[i].Prompt.Cut, recs[i].Error, want[i])
+		}
+	}
+	if !allFailed(recs) {
+		t.Error("a run whose every stream failed on its own, with no token, is a failed run")
+	}
+}
+
+// And the other half: a zero-token stream the stop did cut, whether the POST was
+// cut before the server answered or the body read after its headers, is
+// counted ended, and is left failed — nothing of it exists to keep. Beside a
+// zero-token failure of its own it is the only one counted, so the run is a
+// stop with nothing kept and says so ("before a stream answered").
+//
+// FAIL-first: with the stop's zero-token streams not counted (a `continue` for
+// a stream with no tokens) ended is 0 and a Ctrl-C before the first token is
+// reported as every stream failing, with the exit and the hint of a crashed
+// server.
+func TestMarkStoppedCountsAZeroTokenCancel(t *testing.T) {
+	recs := []tape.RequestRecord{
+		{Index: 0, Error: cancelled(0, `Post "http://127.0.0.1:1/v1/chat/completions": interrupted by SIGTERM`)},
+		{Index: 1, Error: cancelled(0, "interrupted by SIGTERM")},
+		{Index: 2, Error: "server: POST /v1/chat/completions: 500 Internal Server Error: no"},
+	}
+	want := []string{recs[0].Error, recs[1].Error, recs[2].Error}
+
+	ended := markStopped(recs, []bool{true, true, true})
+
+	if ended != 2 {
+		t.Errorf("ended = %d, want the 2 streams the stop cut", ended)
+	}
+	for i := range recs {
+		if recs[i].Prompt.Cut || recs[i].Error != want[i] {
+			t.Errorf("stream %d had no token and was rewritten: cut %v, error %q, want %q", i, recs[i].Prompt.Cut, recs[i].Error, want[i])
+		}
+	}
+	if !allFailed(recs) {
+		t.Error("no stream has a token, so none is kept")
+	}
+}
+
+// The clock's cut applies the same rule as the stop's (recgap3, 2026-12-06): a
+// stream in the clock's live snapshot whose Error is not the cancel failed
+// before the cancel reached it — its connection dropped, an error event came —
+// and markCut cleared that Error, putting a failure that may be the server
+// crashing into a tape that says the budget ended the run. It keeps its Error
+// and is not marked, with tokens or without; a stream with the cancel's own
+// Error, or none, is marked as before.
+//
+// FAIL-first: with the cancelOrClean check out of markCut, streams 1, 2 and 4
+// come back cut with the Error cleared, and 5 streams are marked.
+func TestMarkCutLeavesAFailureOfItsOwn(t *testing.T) {
+	tok := func(n int) []tape.TokenEvent { return make([]tape.TokenEvent, n) }
+	recs := []tape.RequestRecord{
+		{Index: 0, Tokens: tok(5), Error: cancelled(5, "context canceled")},                               // cut by the clock
+		{Index: 1, Tokens: tok(3), Error: "server: the connection closed mid-answer after 3 tokens: EOF"}, // dropped just before the cut
+		{Index: 2, Tokens: tok(2), Error: "stream ended without a finish chunk"},                          // ended badly before the cut
+		{Index: 3, Error: cancelled(0, "context canceled")},                                               // cut by the clock, no token yet
+		{Index: 4, Error: "server: POST /v1/chat/completions: 500 Internal Server Error: no"},             // refused just before the cut
+		{Index: 5, Tokens: tok(4)}, // no Error at all
+	}
+	live := []bool{true, true, true, true, true, true}
+	want := []string{"", recs[1].Error, recs[2].Error, "", recs[4].Error, ""}
+
+	n := markCut(recs, live)
+
+	if n != 3 {
+		t.Errorf("markCut marked %d streams, want the 3 the clock cut (0, 3 and 5)", n)
+	}
+	for i := range recs {
+		if recs[i].Error != want[i] {
+			t.Errorf("stream %d: error %q, want %q", i, recs[i].Error, want[i])
+		}
+		if wantCut := want[i] == ""; recs[i].Prompt.Cut != wantCut {
+			t.Errorf("stream %d: cut %v, want %v", i, recs[i].Prompt.Cut, wantCut)
+		}
 	}
 }
 

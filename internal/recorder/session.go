@@ -347,7 +347,9 @@ func (s *Session) Send(ctx context.Context, text string) (tape.RequestRecord, er
 	// timings, so its rate is a measurement; an Error would put it among
 	// the failed streams, out of every rate, and a session whose only turn
 	// was stopped would reduce to ErrAllStreamsFailed and write no tape at
-	// all. A stream whose finish chunk beat the cancel keeps its word.
+	// all. A stream whose finish chunk beat the cancel keeps its word, and one
+	// that failed in its own way before the cancel reached it keeps its Error
+	// (markCut marks only a stream whose Error is the cancel's).
 	stopped := ctx.Err() != nil && markCut(got, []bool{true}) > 0
 	rec := got[0]
 	s.recs = append(s.recs, rec)

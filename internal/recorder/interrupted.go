@@ -3,7 +3,6 @@ package recorder
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/tape"
@@ -98,13 +97,22 @@ func (e *Interrupted) Marker() string {
 // "Failed on its own" is read from the Error (recgap2, 2026-12-06): a stream
 // whose context was already done when it ended is the stop's only if what it
 // carries is the cancel the stop made — the server's own spelling of one
-// (cancelledStreamPrefix), the rule keepFinished applies. A stream that
-// dropped its connection or got an error event a moment before the signal
+// (server.CancelledPrefix), the rule markCut and keepFinished apply. A stream
+// that dropped its connection or got an error event a moment before the signal
 // reaches the same OnEnd with the caller's context done, and covering it as a
 // cut would clear a real failure ("the server may have crashed") and put a
 // tape on it that says the caller stopped the run. It keeps its Error, and the
 // run is judged on it: a run of such streams is a failed run, not a stopped
 // one.
+//
+// The rule holds for a stream with no token as much as for one with tokens
+// (recgap3, 2026-12-06). It used to count every zero-token stream the stop
+// reached as ended, so a stream that was refused or failed a moment before the
+// signal made the run "interrupted before a stream answered", and its failure
+// was never reported. A zero-token stream is the stop's if its Error is the
+// cancel (the POST cut before the server answered writes the same prefix as a
+// cut mid-answer); it stays failed, with its Error, because nothing of it
+// exists to keep.
 func markStopped(recs []tape.RequestRecord, stopped []bool) int {
 	ended := 0
 	for i := range recs {
@@ -115,21 +123,15 @@ func markStopped(recs []tape.RequestRecord, stopped []bool) int {
 			keepFinished(&recs[i])
 			continue
 		}
+		if !cancelOrClean(&recs[i]) {
+			continue
+		}
 		if len(recs[i].Tokens) > 0 {
-			if !cancelledByCaller(&recs[i]) {
-				continue
-			}
 			markCut(recs[i:i+1], []bool{true})
 		}
 		ended++
 	}
 	return ended
-}
-
-// cancelledByCaller says whether a stream's Error, if it has one, is the
-// cancel the caller's stop made rather than a failure of its own.
-func cancelledByCaller(r *tape.RequestRecord) bool {
-	return r.Error == "" || strings.HasPrefix(r.Error, cancelledStreamPrefix)
 }
 
 // interruptedBy reports the stop over the records so far. rounds and sent are

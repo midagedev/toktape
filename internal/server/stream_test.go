@@ -320,3 +320,89 @@ func TestStreamCancelSentenceBlamesTheClientHalf(t *testing.T) {
 		t.Errorf("errors.Is on the context cause = false; the cause was lost: %v", err)
 	}
 }
+
+// holdingServer answers a chat request by waiting for its client to leave. With
+// tokens > 0 it first sends the 200, the event-stream header and that many
+// tokens, so the client is inside the body read when the cancel lands; with
+// tokens < 0 it sends the headers and no token; with 0 the client is still
+// waiting for the server to answer at all.
+func holdingServer(t *testing.T, tokens int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The body is read first: the server notices a client that left only
+		// once the request is consumed, and a handler that never read it would
+		// hold its connection until the 10 s guard below.
+		_, _ = io.Copy(io.Discard, r.Body)
+		if tokens != 0 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			for k := 0; k < tokens; k++ {
+				fmt.Fprintf(w, "data: %s\n\n", `{"id":"c","choices":[{"index":0,"delta":{"content":"w"}}]}`)
+			}
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Every cancel the client makes reads the same way in the record, wherever in
+// the stream it landed (recgap3, 2026-12-06): before the server answered (the
+// POST was cut, Go's own "Post ...: context canceled"), after its headers with
+// no token yet, and after tokens (the body read was cut). One prefix,
+// CancelledPrefix, opens all three, and a failure that is not a cancel does not
+// carry it. The recorder decides whether a zero-token stream was the stop's by
+// that prefix, so a cancel that took Go's wording instead would read as a
+// stream that failed on its own.
+//
+// FAIL-first: with the POST's cancel left as "server: POST ...: %w" the first
+// case has no prefix, and the recorder's TestStoppedRunBeforeAnyTokenHasNoTape
+// reads a stop before the first token as every stream failing.
+func TestEveryClientCancelCarriesTheCancelledPrefix(t *testing.T) {
+	cancelLater := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, 150*time.Millisecond)
+	}
+	for _, tc := range []struct {
+		name string
+		srv  *httptest.Server
+		want string // what follows the prefix
+	}{
+		{"before the server answered", holdingServer(t, 0), " before a token arrived: "},
+		{"after the headers, no token", holdingServer(t, -1), " before a token arrived: "},
+		{"after tokens", holdingServer(t, 3), " after 3 tokens: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := cancelLater(context.Background())
+			defer cancel()
+			recs, err := RunConcurrent(ctx, New(tc.srv.URL), []StreamRequest{{}}, nil)
+			if err == nil || len(recs) != 1 {
+				t.Fatalf("err = %v with %d records; want one cancelled stream", err, len(recs))
+			}
+			msg := recs[0].Error
+			if !IsCancelled(msg) || !strings.HasPrefix(msg, CancelledPrefix+tc.want) {
+				t.Errorf("record Error = %q, want it to open %q", msg, CancelledPrefix+tc.want)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("the cause is lost in the wrap: %v", err)
+			}
+			if strings.Contains(msg, "crashed") {
+				t.Errorf("a client-side cancel blames the server: %q", msg)
+			}
+		})
+	}
+	for _, msg := range []string{
+		"",
+		"server: POST /v1/chat/completions: 500 Internal Server Error: no",
+		"server: the connection closed mid-answer after 3 tokens — the server may have crashed: unexpected EOF",
+		"stream ended without a finish chunk",
+		"context canceled",
+	} {
+		if IsCancelled(msg) {
+			t.Errorf("IsCancelled(%q) = true: this is not a cancel the client made", msg)
+		}
+	}
+}

@@ -250,6 +250,11 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, hooks StreamHook
 	sentAt := time.Now()
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
+		if isClientCancel(err) {
+			// Cancelled before the server answered: the same sentence as a
+			// cancel in the middle of the answer, with no tokens to count.
+			return nil, ServerTimings{}, cancelledStream(0, err)
+		}
 		return nil, ServerTimings{}, fmt.Errorf("server: POST %s: %w", path, err)
 	}
 	defer resp.Body.Close()
@@ -349,9 +354,43 @@ func midStreamReadError(err error, tokens int) error {
 	// Cancellation and the caller's own deadline are the client's act —
 	// this run's clock, or the user giving up — and blaming the server for
 	// them would be the opposite of the record.
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("server: the stream was cancelled after %d tokens: %w", tokens, err)
+	if isClientCancel(err) {
+		return cancelledStream(tokens, err)
 	}
 	return fmt.Errorf("server: the connection closed mid-answer after %d tokens — the server may have crashed or been killed (out of memory is the usual cause); its log says which: %w",
 		tokens, err)
+}
+
+// CancelledPrefix opens the Error of every stream the client cancelled, and no
+// other Error (recgap3, 2026-12-06). There are two ways a cancel reaches a
+// stream and both are written by cancelledStream: before the server answered
+// (the POST was cut) and in the middle of the answer (the body read was cut).
+// Go's own words differ between them ("Post ...: context canceled" and
+// "read: context canceled"), so a reader of the record could not tell a cancel
+// from a failure without parsing either; with one prefix the question has one
+// answer: strings.HasPrefix(rec.Error, CancelledPrefix).
+//
+// The recorder reads it twice over — a stream a stop or the clock ended is the
+// stop's only if it carries this prefix — and the stop tests send a real
+// cancel through a real stream, so a change to the words turns them red.
+const CancelledPrefix = "server: the stream was cancelled"
+
+// IsCancelled says whether a stream's Error is a cancel the client made.
+func IsCancelled(msg string) bool { return strings.HasPrefix(msg, CancelledPrefix) }
+
+// isClientCancel says whether a transport error is the client ending the
+// request: its context cancelled, or its deadline passed. The one test both
+// sites of cancelledStream use.
+func isClientCancel(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// cancelledStream is the one error a client-side cancel becomes, wherever in
+// the stream it landed. tokens is how many the stream had delivered; the cause
+// stays wrapped, so errors.Is(err, context.Canceled) keeps working.
+func cancelledStream(tokens int, err error) error {
+	if tokens == 0 {
+		return fmt.Errorf("%s before a token arrived: %w", CancelledPrefix, err)
+	}
+	return fmt.Errorf("%s after %d tokens: %w", CancelledPrefix, tokens, err)
 }
