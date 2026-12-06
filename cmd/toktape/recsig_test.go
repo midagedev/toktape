@@ -517,47 +517,32 @@ func pipeStandIn(t *testing.T) *os.File {
 // SIGHUP and a broken pipe are a stop (sessionStops decides both) for the
 // verbs that keep their work, and for those alone: a recording or an eval, and
 // chat, whose session is saved with the turn in flight cut (recgap4,
-// 2026-12-06). A recording's screen is not one that stops, and "holds the
-// screen" is decided from the mode that runs (recgap, 2026-12-06): --tui with
-// stdout on a pipe falls back to progress lines (record.go), and a dropped ssh
-// must stop that run with its partial tape, not kill it.
+// 2026-12-06). A recording is one whatever mode it runs in (recgap5,
+// 2026-12-06): plain, on the live screen, or --tui that fell back to progress
+// lines because stdout is a pipe (recgap, 2026-12-06). The rows that were
+// false changed with it: the live screen's streams are the tape a dropped ssh
+// used to kill with the process, and the screen's restore on the terminal that
+// went away is a write that fails and is ignored (sessionStops). What a mode
+// still decides is the second signal (secondSignalExits). Only play, a screen
+// with nothing to keep, and the verbs that write one result stay out.
 func TestSessionStopsOnlyTheVerbsThatKeepTheirWork(t *testing.T) {
 	for _, tc := range []struct {
 		verb  string
-		args  []string
-		tty   bool
 		stops bool
 	}{
-		{"record", []string{"--url", "x"}, true, true},
-		{"record", []string{"--url", "x"}, false, true},
-		{"record", []string{"--tui"}, true, false},
-		{"record", []string{"-tui"}, true, false},
-		{"record", []string{"--tui=true"}, true, false},
-		{"record", []string{"--tui=false"}, true, true},
-		{"record", []string{"--tui", "--tui=false"}, true, true},
-		{"record", []string{"--", "--tui"}, true, true},
-		{"record", []string{"record", "--tui"}, true, false},
-		// --tui with stdout on a pipe runs plain, so it stops like a plain run
-		{"record", []string{"--tui"}, false, true},
-		{"record", []string{"record", "--tui", "--url", "x"}, false, true},
-		{"eval", []string{"eval", "--suite", "kmmlu"}, true, true},
-		{"eval", []string{"eval", "--suite", "kmmlu"}, false, true},
+		{"record", true}, // plain, --tui on a terminal (was false), --tui on a pipe
+		{"eval", true},
 		// chat joined the stops in recgap4: a hangup used to kill the screen
 		// with the conversation unsaved
-		{"chat", []string{"chat"}, true, true},
-		{"chat", []string{"chat"}, false, true},
-		{"play", []string{"play", "x.tape"}, true, false},
-		{"render", []string{"render", "x.tape"}, false, false},
-		{"decide", []string{"decide"}, false, false},
-		{"check", []string{"check"}, false, false},
+		{"chat", true},
+		{"play", false},
+		{"render", false},
+		{"decide", false},
+		{"check", false},
+		{"ls", false},
 	} {
-		stdout := pipeStandIn(t)
-		mode := "pipe"
-		if tc.tty {
-			stdout, mode = terminalStandIn(t), "terminal"
-		}
-		if got := sessionStops(tc.verb, tc.args, stdout); got != tc.stops {
-			t.Errorf("sessionStops(%q, %q, %s) = %v, want %v", tc.verb, tc.args, mode, got, tc.stops)
+		if got := sessionStops(tc.verb); got != tc.stops {
+			t.Errorf("sessionStops(%q) = %v, want %v", tc.verb, got, tc.stops)
 		}
 	}
 }

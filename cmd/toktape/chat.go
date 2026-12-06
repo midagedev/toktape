@@ -182,7 +182,7 @@ func runChat(ctx context.Context, c *cli, args []string) int {
 	recordLabels = runLabels{tag: *f.tag, note: *f.note}
 	cfg := recordConfig{outDir: *f.outDir, card: !*f.noCard, format: format, quiet: *f.quiet}
 
-	if chatNeedsTerminal && !isTTY(c.stdout) {
+	if chatNeedsTerminal && !isTerminalFile(c.stdout) {
 		return c.fail(failure{
 			code: exitUsage,
 			msg:  "toktape chat: needs a terminal on stdout; a chat is typed on the screen",

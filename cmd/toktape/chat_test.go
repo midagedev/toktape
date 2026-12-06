@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -344,6 +347,57 @@ func TestChatNeedsATerminal(t *testing.T) {
 	code, _, stderr := exec(t, "chat")
 	if code != exitUsage || !strings.Contains(stderr, "needs a terminal") {
 		t.Errorf("exit %d: %s", code, stderr)
+	}
+}
+
+// A stdout that is a character device and no terminal is refused by name too
+// (recgap5, 2026-12-06): the check was isTTY's character-device bit, which
+// /dev/null has, so `toktape chat > /dev/null` passed it and then drew the
+// screen into nothing. The question is the operating system's now
+// (isTerminalFile). The keys are given on a reader that leaves at once and the
+// session cannot open, so a refusal that goes missing ends the test red in a
+// moment instead of reading the developer's own terminal.
+//
+// FAIL-first: with the stdout check back to isTTY the chat runs on, nothing is
+// refused (exit 0, "left before the session opened"), and a session was
+// offered the server.
+func TestChatRefusesAStdoutThatIsACharacterDeviceButNoTerminal(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = null.Close() })
+	if !isTTY(null) {
+		t.Skip("this platform's null device is not a character device")
+	}
+	if isTerminalFile(null) {
+		t.Fatal("the null device reads as a terminal")
+	}
+	opened := false
+	prevOpen, prevIn := openChat, tuiInput
+	openChat = func(context.Context, recorder.Options) (chatSession, error) {
+		opened = true
+		return nil, errors.New("no server in this test")
+	}
+	tuiInput = strings.NewReader("\x04") // ctrl+d on an empty line leaves
+	t.Cleanup(func() { openChat, tuiInput = prevOpen, prevIn })
+
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(context.Background(), null, &stderr, []string{"chat", "--url", "http://127.0.0.1:1"})
+	}()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("chat ran on a stdout that is no terminal and did not end\nstderr:\n%s", stderr.String())
+	}
+	if code != exitUsage || !strings.Contains(stderr.String(), "toktape chat: needs a terminal on stdout") {
+		t.Errorf("exit %d, want %d naming the stdout\nstderr:\n%s", code, exitUsage, stderr.String())
+	}
+	if opened {
+		t.Error("a refused chat opened a session")
 	}
 }
 

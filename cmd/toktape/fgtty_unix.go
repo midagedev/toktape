@@ -20,9 +20,5 @@ func foregroundGroup(tty *os.File) bool {
 // process's controlling terminal, by the rule foregroundTTY applies: /dev/tty
 // opens and the process is in its foreground group.
 func controllingTerminal() bool {
-	tty, ok := foregroundTTY()
-	if ok {
-		tty.Close()
-	}
-	return ok
+	return controllingTerminalVia(openDevTTY, foregroundGroup)
 }

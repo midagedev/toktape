@@ -114,12 +114,22 @@ func recordTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordCon
 		fmt.Fprintf(c.stderr, "toktape: %v\n", r.err)
 	}
 	// The screen is gone by now, so the card lands in the scrollback where
-	// the run's own output would have been.
-	if code := printCard(c, r.tp, cfg); code != exitOK {
+	// the run's own output would have been. A card that could not be written is
+	// outputLost's (the tape named); after a stop it is the stop's news already
+	// when the terminal is what the stop took away, a hangup (stopExplains), and
+	// the stop's line is the one line (recgap5, 2026-12-06).
+	code, werr := writeCard(c, r.tp, cfg)
+	if code != exitOK {
 		return code
 	}
 	if r.stop != nil {
+		if sig := stopSignal(r.stop); werr != nil && (sig == nil || !stopExplains(sig, werr)) {
+			c.outputLost(werr, r.arts.tape)
+		}
 		return c.reportStopped(r.stop, r.arts)
+	}
+	if werr != nil {
+		return c.outputLost(werr, r.arts.tape)
 	}
 	if !cfg.quiet {
 		fmt.Fprint(c.stderr, shareHint(cfg.outDir, r.tp, r.arts))

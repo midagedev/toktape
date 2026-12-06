@@ -99,7 +99,16 @@ Branch on the **exit code**, never on the message text:
 | 3 | streams | the server answered and every stream failed |
 | 4 | unavailable | this machine lacks something the output needs (ffmpeg) |
 | 5 | publish | nothing was published: the service refused or was not reached, or the first-publish question was answered no |
-| 6 | interrupted | SIGINT, SIGTERM or SIGHUP (a dropped ssh; not under `--tui`) stopped the run, or its stdout or stderr pipe broke (an ssh with no pty that dropped, named SIGPIPE); `toktape eval` keeps the items it finished and a recording keeps the streams it had, each in a tape whose `warnings` say it is partial (`stopped after 37 tokens on 1 stream: interrupted by SIGTERM`); one stderr line names the signal and the file, and under `-o json` stdout still holds one object, the run summary. A stop before anything was kept writes no tape. `toktape chat` stops the same way on SIGINT, SIGTERM, SIGHUP or its stdout or stderr breaking: the session is saved with the turn in flight cut, one stderr line names the signal and the file, exit 6. A stdout pipe that breaks after the run finished (the card or the JSON could not be written) is also 6, with the whole tape saved: one stderr line says `stdout closed (SIGPIPE) before the result was written` and names the tape |
+| 6 | interrupted | the run was stopped (a signal, or a broken pipe) and what it had is kept; see below |
+
+Exit 6 in detail:
+
+- **What stops a run.** SIGINT, SIGTERM or SIGHUP (a dropped ssh), or a broken stdout or stderr pipe (an ssh with no pty that dropped, named SIGPIPE). SIGHUP and the broken pipe stop a recording on the live screen (`--tui`) too.
+- **What is kept.** `toktape eval` keeps the items it finished, and a recording keeps the streams it had. Each is in a tape whose `warnings` say it is partial (`stopped after 37 tokens on 1 stream: interrupted by SIGTERM`).
+- **What is said.** One stderr line names the signal and the file. Under `-o json` stdout still holds one object, the run summary.
+- **A stop before anything was kept** writes no tape.
+- **`toktape chat`** stops the same way on SIGINT, SIGTERM, SIGHUP, or its stdout or stderr breaking. The session is saved with the turn in flight cut, one stderr line names the signal and the file, and the exit is 6.
+- **A stdout pipe that breaks after the run finished** (the card or the JSON could not be written) is also 6, with the whole tape saved. One stderr line says `stdout closed (SIGPIPE) before the result was written` and names the tape.
 
 With `-o json` or `-o jsonl`, stdout carries exactly one JSON object whether the run
 succeeded or failed, so there is one parse path and not two. A failure

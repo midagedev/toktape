@@ -494,21 +494,12 @@ func recordPlain(ctx context.Context, c *cli, opts recorder.Options, cfg recordC
 	return exitOK
 }
 
-// printCard writes the run's product to stdout: the -o format when one was
+// writeCard writes the run's product to stdout: the -o format when one was
 // named, else the card, or nothing under --no-card. --no-card is about the
-// card, so a named format is printed either way. A write that fails is
-// reported (outputLost): the callers here have no tape path to name.
-func printCard(c *cli, tp *tape.Tape, cfg recordConfig) int {
-	code, werr := writeCard(c, tp, cfg)
-	if code == exitOK && werr != nil {
-		return c.outputLost(werr, "")
-	}
-	return code
-}
-
-// writeCard is printCard's two outcomes kept apart: the exit code of a card
-// that could not be rendered, and the error of the write to stdout. A caller
-// that has a stop to report keeps both.
+// card, so a named format is printed either way. It returns the exit code of a
+// card that could not be rendered and the error of the write to stdout, kept
+// apart: the caller decides what a failed write is worth (outputLost), because a
+// caller that has a stop to report may find the stop already explains it.
 func writeCard(c *cli, tp *tape.Tape, cfg recordConfig) (code int, writeErr error) {
 	if cfg.format == outputDefault && !cfg.card {
 		return exitOK, nil

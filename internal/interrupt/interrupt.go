@@ -10,10 +10,13 @@
 // process at once.
 //
 // SIGHUP is a dropped ssh: the terminal is gone and the kernel hangs up on the
-// process. It is a stop like the others for a run that only writes lines and
-// files (Options.Hangup). A run that owns the screen leaves it alone: its
-// terminal is the thing that went away, and the restore it does on a normal
-// stop has nothing left to restore.
+// process. It is a stop like the others for a run that has work to keep
+// (Options.Hangup): the tape is a file, and saving it needs no terminal. A run
+// that owns the screen opts in too (chat, a recording on the live screen;
+// recgap5, 2026-12-06): the restore it does on the terminal that went away is
+// a write that fails and is ignored, and a hangup that killed the process
+// instead cost the run itself. Only a screen with nothing to keep leaves the
+// signal alone.
 //
 // A broken pipe is the same hangup without a terminal: an ssh session started
 // with no pty has pipes for stdout and stderr, and when it drops the kernel
@@ -110,9 +113,9 @@ type Options struct {
 	// first was, which is what a terminal UI wants: it restores the screen on
 	// its own way out.
 	SecondExits bool
-	// Hangup adds SIGHUP to the signals that stop the run. Only for a run that
-	// writes lines and files and never holds the screen (see the package
-	// comment). A process started with SIGHUP ignored (nohup) keeps ignoring
+	// Hangup adds SIGHUP to the signals that stop the run. For a run that has
+	// work to keep, on a screen or not (see the package comment). A process
+	// started with SIGHUP ignored (nohup) keeps ignoring
 	// it: Notify would otherwise replace nohup's word with a stop, and a run
 	// someone detached on purpose would end when the terminal closed.
 	Hangup bool

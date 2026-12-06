@@ -27,6 +27,16 @@ func keptStop(tp *tape.Tape, err error) (stop *recorder.Interrupted, failure err
 	return nil, err
 }
 
+// stopSignal is the signal that stopped a recording, nil when the stop was not
+// one: the screen closed by q.
+func stopSignal(stop *recorder.Interrupted) *interrupt.Signal {
+	var sig *interrupt.Signal
+	if errors.As(stop, &sig) {
+		return sig
+	}
+	return nil
+}
+
 // foldSignal says that a signal which ended the run's context is the reason
 // the run failed, when it failed before it had a stream to cut. A --wait on a
 // server that is still starting, the attach, the probes: each ends with the

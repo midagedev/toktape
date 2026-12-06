@@ -494,7 +494,7 @@ func (w *brokenAfter) Write(p []byte) (int, error) {
 // is whole and the break lands on the card alone, which a child cannot arrange
 // (its screen and its card share one stdout).
 //
-// FAIL-first: with chat's printCard (outputLost with no tape path) back in
+// FAIL-first: with chat's writeCard (outputLost with no tape path) back in
 // place of writeCard the line does not name the tape; with the failed write
 // dropped the exit is 0.
 func TestChatCardLostToABrokenStdout(t *testing.T) {

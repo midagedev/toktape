@@ -31,7 +31,7 @@ The contract
   Every invocation ends in one of a fixed set of exit codes, 0 to 6, listed in
   ` + "`toktape --help`" + `. Branch on the code, never on the message; the messages are
   for people. 6 (interrupted) is a run you stopped with SIGINT, SIGTERM or
-  SIGHUP (a dropped ssh; not under --tui), or one whose stdout or stderr pipe
+  SIGHUP (a dropped ssh; a recording on --tui too), or one whose stdout or stderr pipe
   broke (an ssh with no pty that dropped; reported as SIGPIPE): an eval run
   keeps the items it finished, a recording keeps the streams it had, each in a
   tape whose warnings say it is partial ("stopped after 37 tokens on 1 stream:

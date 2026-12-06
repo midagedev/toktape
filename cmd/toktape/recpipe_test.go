@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -35,6 +36,12 @@ func TestMain(m *testing.M) {
 			chatNeedsTerminal = false
 			// and bubbletea given no input opens /dev/tty, which a child with
 			// no terminal does not have: the keys come on stdin.
+			tuiInput = os.Stdin
+		}
+		if os.Getenv("TOKTAPE_TUI_KEYS_ON_STDIN") == "1" {
+			// the recording's live screen reads its keys from stdin, a pipe the
+			// test holds and never types into: a child with no terminal has no
+			// /dev/tty to open.
 			tuiInput = os.Stdin
 		}
 		if os.Getenv("TOKTAPE_CHAT_NO_KEYS") == "1" {
@@ -207,6 +214,136 @@ func TestRecordTUIOnAPipeStopsOnSIGHUP(t *testing.T) {
 	}
 }
 
+// A recording on the live screen keeps its streams when the terminal hangs up
+// (recgap5, 2026-12-06). --tui was left out of SIGHUP on the reasoning that its
+// terminal is the thing that went away; what that cost was the tape: a dropped
+// ssh killed the process with the streams unsaved, as it did chat's session
+// until recgap4. Now the hangup is a stop like the others: the screen closes,
+// the streams are kept as cut, one line names the signal and the tape, exit 6.
+//
+// The child runs the real main with stdout on the null device — a character
+// device, which is all record's screen check asks (isTTY) — and its keys on a
+// stdin pipe the test holds and never types into; the test sends SIGHUP once
+// the stream has delivered its tokens. The run must be on the screen, not the
+// plain fallback (the fallback says so on stderr).
+//
+// FAIL-first: with record's screen out of sessionStops (Watch without Hangup)
+// the child dies of SIGHUP: a signal status, no tape.
+func TestRecordTUIHangupKeepsTheStreams(t *testing.T) {
+	srv := newStopServer(t, 8, 0, 1)
+	out := t.TempDir()
+	cmd := childCommand(t, srv, out, "--tui")
+	cmd.Env = append(cmd.Env, "TOKTAPE_TUI_KEYS_ON_STDIN=1")
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = null.Close() })
+	if !isTTY(null) {
+		t.Skip("this platform's null device is not a character device")
+	}
+	keysR, keysW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = keysW.Close() })
+	var stderr syncBuffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = keysR, null, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = keysR.Close() // the child holds its end
+	kill := time.AfterFunc(60*time.Second, func() { _ = cmd.Process.Kill() })
+	defer kill.Stop()
+	select {
+	case <-srv.delivered:
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("the stream never delivered its tokens\nstderr:\n%s", stderr.String())
+	}
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitErr := cmd.Wait()
+
+	if code := exitOf(t, waitErr); code != 6 {
+		t.Fatalf("the child ended with %v, want exit 6 (a signal status means SIGHUP killed it)\nstderr:\n%s", waitErr, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "using progress lines instead") {
+		t.Fatalf("the run fell back to plain lines, so the screen was not what stopped:\n%s", stderr.String())
+	}
+	tp, path := firstTape(t, out)
+	if len(tp.Requests) != 1 || len(tp.Requests[0].Tokens) != 8 || !tp.Requests[0].Prompt.Cut {
+		t.Fatalf("the tape holds %d streams; want 1 with the 8 tokens, cut", len(tp.Requests))
+	}
+	if marker := "stopped after 8 tokens on 1 stream: interrupted by SIGHUP"; !hasWarning(tp, marker) {
+		t.Errorf("warnings %q lack %q", tp.Summary.Warnings, marker)
+	}
+	if lines := stopLine(stderr.String()); len(lines) != 1 ||
+		!strings.HasPrefix(lines[0], "toktape: interrupted by SIGHUP after 8 tokens on 1 stream; partial tape ") ||
+		!strings.HasSuffix(lines[0], filepath.Base(path)) {
+		t.Errorf("stop lines %q, want one naming SIGHUP and the tape\nstderr:\n%s", lines, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "tui:") {
+		t.Errorf("the screen's teardown was reported as an error:\n%s", stderr.String())
+	}
+}
+
+// The terminal a hangup closed cannot show the card, and that is the stop's
+// news, not a second line (recgap5, 2026-12-06): recordTUI's card goes to the
+// scrollback after the screen has left, and a write to a hung-up pty fails with
+// EIO, which outputLost would report as "writing the result to stdout" — and,
+// reached first, as exit 1 in place of the stop's 6. In process, with a stdout
+// that fails with EIO once the screen has left and a stop whose cause is SIGHUP.
+//
+// FAIL-first: with stopExplains not asked (every failed card write reported)
+// the stderr holds the outputLost line as well as the stop's.
+func TestRecordTUIHangupWithTheTerminalGoneSaysOneLine(t *testing.T) {
+	hermetic(t)
+	survivingSignals(t)
+	srv := newStopServer(t, 8, 0, 1)
+	out := t.TempDir()
+	keys, typist := io.Pipe()
+	prev := tuiInput
+	tuiInput = keys
+	t.Cleanup(func() { tuiInput = prev; _ = typist.Close() })
+
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	go func() {
+		<-srv.delivered
+		stop(&interrupt.Signal{Sig: syscall.SIGHUP})
+	}()
+	stdout, stderr := &brokenAfter{err: syscall.EIO}, &syncBuffer{}
+	opts := pinCollectors(recorder.Options{BaseURL: srv.URL, Version: version})
+	done := make(chan int, 1)
+	go func() {
+		done <- recordTUI(ctx, &cli{stdout: stdout, stderr: stderr}, opts, recordConfig{outDir: out, card: true})
+	}()
+	select {
+	case code := <-done:
+		if code != 6 {
+			t.Fatalf("exit %d, want 6\nstderr:\n%s", code, stderr.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the screen did not close on the hangup")
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(stderr.String()), "\n") {
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	want := "toktape: interrupted by SIGHUP after 8 tokens on 1 stream; partial tape "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
+		t.Errorf("stderr lines %q, want exactly one, starting %q", lines, want)
+	}
+	tp, _ := firstTape(t, out)
+	if len(tp.Requests) != 1 || len(tp.Requests[0].Tokens) != 8 || !tp.Requests[0].Prompt.Cut {
+		t.Errorf("the tape holds %d streams; want 1 with the 8 tokens, cut", len(tp.Requests))
+	}
+}
+
 // brokenStdoutLines are the stderr lines that say the result did not get out.
 func brokenStdoutLines(stderr string) []string {
 	var lines []string
@@ -235,7 +372,7 @@ func exitOf(t *testing.T, waitErr error) int {
 // has no mid-run writes in a record or an eval: the card, the JSON object and
 // the table are written once, when the run is over. So the run goes on to its
 // end whole, with its tape saved, and the failure is the final write's. Before,
-// printCard dropped the result of that write: with SIGPIPE notified (watchPipes
+// writeCard dropped the result of that write: with SIGPIPE notified (watchPipes
 // does it for the stderr stream) the child ended with exit 0 and a result nobody
 // received, where before the handler it died of the signal. Now the one stderr
 // line says so and the exit is 6, the code the same pipe breaking mid-run gives.
@@ -465,31 +602,24 @@ func TestWatchPipesWrapsStdoutForAScreen(t *testing.T) {
 	}
 }
 
-// pipeWatch: chat watches both streams, its screen being stdout; a plain record
-// and eval watch stderr; the other screens and the verbs that write one result
-// watch nothing, so `toktape ls | head` ends the way a pipeline expects.
+// pipeWatch: chat watches both streams, its screen being stdout; a record (the
+// live screen's too, recgap5, 2026-12-06: its row was false) and eval watch
+// stderr; the other screens and the verbs that write one result watch nothing,
+// so `toktape ls | head` ends the way a pipeline expects.
 func TestPipeWatchPerVerb(t *testing.T) {
 	for _, tc := range []struct {
 		verb          string
-		args          []string
-		tty           bool
 		pipes, screen bool
 	}{
-		{"chat", []string{"chat"}, true, true, true},
-		{"chat", []string{"chat"}, false, true, true},
-		{"record", []string{"--url", "x"}, false, true, false},
-		{"record", []string{"--tui"}, true, false, false},
-		{"eval", []string{"eval"}, false, true, false},
-		{"play", []string{"play", "x.tape"}, true, false, false},
-		{"ls", []string{"ls"}, false, false, false},
+		{"chat", true, true},
+		{"record", true, false},
+		{"eval", true, false},
+		{"play", false, false},
+		{"ls", false, false},
 	} {
-		stdout := pipeStandIn(t)
-		if tc.tty {
-			stdout = terminalStandIn(t)
-		}
-		pipes, screen := pipeWatch(tc.verb, tc.args, stdout)
+		pipes, screen := pipeWatch(tc.verb)
 		if pipes != tc.pipes || screen != tc.screen {
-			t.Errorf("pipeWatch(%q, tty=%v) = %v, %v; want %v, %v", tc.verb, tc.tty, pipes, screen, tc.pipes, tc.screen)
+			t.Errorf("pipeWatch(%q) = %v, %v; want %v, %v", tc.verb, pipes, screen, tc.pipes, tc.screen)
 		}
 	}
 }

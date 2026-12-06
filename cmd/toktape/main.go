@@ -47,29 +47,29 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 	return false
 }
 
-// sessionStops says whether a dropped session is a stop for this invocation:
-// SIGHUP — a dropped ssh with a pty — and a broken stdout or stderr pipe — a
-// dropped ssh without one (recsig, 2026-12-06; recgap, 2026-12-06; renamed from
+// sessionStops says whether a dropped session is a stop for this verb: SIGHUP —
+// a dropped ssh with a pty — and a broken stdout or stderr pipe — a dropped ssh
+// without one (recsig, 2026-12-06; recgap, 2026-12-06; renamed from
 // hangupStops by recgap2, 2026-12-06, when the name stopped covering the
 // second). The verbs it says yes for keep their finished work when stopped:
-// eval, a recording, and chat (recgap4, 2026-12-06). A recording whose live
-// screen runs is not, because the screen owns the terminal that just went away
-// and its own restore has nothing left to do; play is a screen too. chat is a
-// screen as well, and is a stop all the same: what a hangup would cost it is
-// the user's whole conversation, and saving the session needs no terminal (the
-// tape is a file; the card that cannot be shown is the stop's news already, see
-// chatTUI). Every other verb keeps the default, which ends the process, so
+// eval, every recording, and chat (recgap4, 2026-12-06). Every recording, the
+// one on the live screen too (recgap5, 2026-12-06): the screen owns the terminal
+// that just went away, which once read as a reason to leave the hangup alone
+// (its restore has nothing left to restore), and what it cost was the streams
+// the run had, killed with the process and no tape. The restore is a
+// write to a dead terminal that fails and is ignored; the tape is a file, and
+// saving it needs no terminal. The card that cannot be shown is the stop's news
+// already (see recordTUI and chatTUI). A screen with nothing to keep, play, is
+// the one that still ends the process, as does every other verb, so
 // `toktape ls | head` still ends the way a pipeline expects.
 //
 // The pipe half rests on the same fact as the SIGHUP half: a verb that keeps
 // its work for one keeps it for the other. An ssh session with no pty drops as
 // EPIPE on the next write, not as SIGHUP.
-func sessionStops(verb string, args []string, stdout io.Writer) bool {
+func sessionStops(verb string) bool {
 	switch verb {
-	case "eval", "chat":
+	case "eval", "chat", "record":
 		return true
-	case "record":
-		return recordRunsPlain(args, stdout)
 	}
 	return false
 }
@@ -118,8 +118,8 @@ func tuiAsked(args []string) bool {
 // session saved, exit 6), and its card is written to stdout when the session is
 // over, where SIGPIPE would otherwise end the process with the tape saved and
 // nothing said.
-func pipeWatch(verb string, args []string, stdout io.Writer) (pipes, screen bool) {
-	return sessionStops(verb, args, stdout), verb == "chat"
+func pipeWatch(verb string) (pipes, screen bool) {
+	return sessionStops(verb), verb == "chat"
 }
 
 // runMain is main with its streams and arguments given: the one place the
@@ -127,13 +127,13 @@ func pipeWatch(verb string, args []string, stdout io.Writer) (pipes, screen bool
 // real signal and watch what Run does with it.
 func runMain(stdout, stderr io.Writer, args []string) int {
 	verb, _ := splitVerb(args)
-	stops := sessionStops(verb, args, stdout)
+	stops := sessionStops(verb)
 	ctx, stop := interrupt.Watch(context.Background(), stderr, interrupt.Options{
 		SecondExits: secondSignalExits(verb, args, stdout),
 		Hangup:      stops,
 	})
 	defer stop()
-	if pipes, screen := pipeWatch(verb, args, stdout); pipes {
+	if pipes, screen := pipeWatch(verb); pipes {
 		var release func()
 		ctx, stdout, stderr, release = watchPipes(ctx, stdout, stderr, screen)
 		defer release()
