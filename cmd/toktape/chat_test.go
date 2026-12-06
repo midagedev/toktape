@@ -122,6 +122,13 @@ func startChat(t *testing.T, script []fakeTurn) *chatHarness {
 // startChatOn is startChat with a stdout of the test's own, for one that fails.
 func startChatOn(t *testing.T, script []fakeTurn, stdout chatOut) *chatHarness {
 	t.Helper()
+	return startChatCtx(t, context.Background(), script, stdout)
+}
+
+// startChatCtx is startChatOn under a context of the test's own, for one a stop
+// ends: cancel it with an *interrupt.Signal as its cause, as Watch does.
+func startChatCtx(t *testing.T, ctx context.Context, script []fakeTurn, stdout chatOut) *chatHarness {
+	t.Helper()
 	h := &chatHarness{t: t, fake: &fakeChat{script: script}, stdout: stdout, stderr: &syncBuffer{}, done: make(chan int, 1), dir: t.TempDir()}
 	prevOpen := openChat
 	openChat = func(ctx context.Context, opts recorder.Options) (chatSession, error) {
@@ -140,7 +147,7 @@ func startChatOn(t *testing.T, script []fakeTurn, stdout chatOut) *chatHarness {
 	})
 	cfg := recordConfig{outDir: h.dir, card: true}
 	go func() {
-		h.done <- chatTUI(context.Background(), &cli{stdout: h.stdout, stderr: h.stderr}, recorder.Options{}, cfg)
+		h.done <- chatTUI(ctx, &cli{stdout: h.stdout, stderr: h.stderr}, recorder.Options{}, cfg)
 	}()
 	h.waitFor("the session to open", func() bool { return strings.Contains(h.stdout.String(), "type a message") })
 	return h

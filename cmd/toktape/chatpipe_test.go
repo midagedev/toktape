@@ -4,16 +4,22 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -132,16 +138,50 @@ func (c *chatChild) wait(t *testing.T) int {
 	return exitOf(t, c.cmd.Wait())
 }
 
-// lines are the stderr lines that begin "toktape" and say why the chat ended,
-// whatever the wording: the stop's line, or outputLost's.
-func (c *chatChild) endLines() []string {
+// endLines are the stderr lines that begin "toktape" and name the signal that
+// ended the chat, whatever the wording after it: the stop's line, or
+// outputLost's. A line that merely mentions a signal (a warning, a wrapper's
+// words) is not one, and does not count (recgap4, 2026-12-06).
+func (c *chatChild) endLines() []string { return endLines(c.stderr.String()) }
+
+func endLines(stderr string) []string {
 	var out []string
-	for _, l := range strings.Split(c.stderr.String(), "\n") {
-		if strings.Contains(l, "SIGPIPE") || strings.Contains(l, "SIGTERM") || strings.Contains(l, "SIGINT") {
-			out = append(out, l)
+	for _, l := range strings.Split(stderr, "\n") {
+		if !strings.HasPrefix(l, "toktape") {
+			continue
+		}
+		for _, sig := range []string{"SIGPIPE", "SIGTERM", "SIGINT", "SIGHUP"} {
+			if strings.Contains(l, sig) {
+				out = append(out, l)
+				break
+			}
 		}
 	}
 	return out
+}
+
+// endLines counts the stop's line and nothing else: an unrelated stderr line
+// that names a signal, or opens "toktape" without naming one, is not it.
+//
+// FAIL-first: with the prefix test removed (the old Contains-only match) the
+// first two lines count as well and the want is three lines long.
+func TestEndLinesAreToktapesAndNameTheSignal(t *testing.T) {
+	stderr := strings.Join([]string{
+		"go runtime: received SIGTERM from the supervisor",
+		"  wrapper: forwarded SIGHUP to pid 4242",
+		"toktape: warning: the server's context is smaller than asked",
+		"toktape chat: interrupted by SIGHUP after 1 turn; session saved ~/x.toktape",
+		"toktape: stdout closed (SIGPIPE) before the result was written",
+		"",
+	}, "\n")
+	got := endLines(stderr)
+	want := []string{
+		"toktape chat: interrupted by SIGHUP after 1 turn; session saved ~/x.toktape",
+		"toktape: stdout closed (SIGPIPE) before the result was written",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("endLines = %q, want %q", got, want)
+	}
 }
 
 // checkKeptSession is what every stopped chat leaves: one tape, one turn, the 8
@@ -271,13 +311,159 @@ func TestChatSignalStopsTheSession(t *testing.T) {
 	}
 }
 
+// SIGHUP stops a chat the same way (recgap4, 2026-12-06): a dropped ssh with a
+// pty hangs up on the process, and the session is saved with the turn in flight
+// cut, one line names the signal and the file, and the exit is 6. Before, the
+// signal killed the process (exit -1), the conversation unsaved.
+//
+// FAIL-first: with chat out of sessionStops (Watch without Hangup) the child
+// dies of SIGHUP — exit -1, no tape, no line.
+func TestChatHangupStopsTheSession(t *testing.T) {
+	srv := newStopServer(t, 8, 0, 1)
+	c := startChatChild(t, srv)
+	c.drain(nil)
+	c.ask(t)
+
+	if err := c.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := c.wait(t); code != 6 {
+		t.Fatalf("the child ended with exit %d, want 6 (-1 is a signal status: the hangup killed it)\nstderr:\n%s", code, c.stderr.String())
+	}
+	lines := c.endLines()
+	want := "toktape chat: interrupted by SIGHUP after 1 turn; session saved "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.HasSuffix(lines[0], tape.Ext) {
+		t.Errorf("the line(s) %q, want one starting %q and naming the tape", lines, want)
+	}
+	c.checkKeptSession(t)
+}
+
+// The terminal a hangup closed cannot show the card, and that is the stop's
+// news, not a second line (recgap4, 2026-12-06): a write to a hung-up pty fails
+// with EIO, which outputLost would report as "writing the result to stdout".
+// In process, with a stdout that fails with EIO once the screen has left and a
+// stop whose cause is SIGHUP.
+//
+// FAIL-first: with stopExplains saying no for SIGHUP the stderr holds the
+// outputLost line as well as the stop's.
+func TestChatHangupWithTheTerminalGoneSaysOneLine(t *testing.T) {
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	h := startChatCtx(t, ctx, []fakeTurn{{tokens: []string{"Hello", ",", " there"}}}, &brokenAfter{err: syscall.EIO})
+	h.typeKeys("hi\r")
+	h.waitTurns(0)
+	stop(&interrupt.Signal{Sig: syscall.SIGHUP})
+
+	if code := h.exit(); code != 6 {
+		t.Fatalf("exit %d, want 6\nstderr:\n%s", code, h.stderr.String())
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(h.stderr.String()), "\n") {
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	// the fake session's tape holds the example's turns, so the count is not
+	// the number of turns typed; the sentence is what is asserted
+	want := "toktape chat: interrupted by SIGHUP after "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.Contains(lines[0], "; session saved ") || !strings.HasSuffix(lines[0], tape.Ext) {
+		t.Errorf("stderr lines %q, want exactly one, starting %q and naming the tape", lines, want)
+	}
+	if tapes, _ := filepath.Glob(filepath.Join(h.dir, "*"+tape.Ext)); len(tapes) != 1 {
+		t.Errorf("tapes written: %v, want one", tapes)
+	}
+}
+
+// A chat with no keyboard to read says so by name before it opens anything
+// (recgap4, 2026-12-06). bubbletea, given a stdin that is not a terminal, opens
+// /dev/tty, and a process with no controlling terminal — a script, cron, an ssh
+// without a pty, an agent's shell, which holds /dev/null for stdin — got its
+// raw "could not open a new TTY: open /dev/tty: no such device or address" after
+// the session had probed the server. The child runs in a session of its own, so
+// it has no controlling terminal, with stdin on /dev/null (a character device
+// that is not a terminal): exit 1, a sentence that says what chat needs and the
+// script alternative, and not one request at the server.
+//
+// FAIL-first: with the keys check removed the child contacts the server and the
+// screen's own error comes out in place of the sentence.
+func TestChatWithNoKeyboardRefusesBeforeOpening(t *testing.T) {
+	survivingSignals(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	out := t.TempDir()
+	cmd := osexec.Command(os.Args[0], "chat", "--url", srv.URL, "--out", out)
+	cmd.Env = append(os.Environ(), "TOKTAPE_AS_MAIN=1", "TOKTAPE_CHAT_NO_KEYS=1", "TOKTAPE_FSROOT="+t.TempDir(), "HOME="+t.TempDir())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- cmd.Wait() }()
+	var code int
+	select {
+	case err := <-done:
+		code = exitOf(t, err)
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("the child did not end\nstderr:\n%s", stderr.String())
+	}
+	if code != exitUsage {
+		t.Errorf("exit %d, want %d (usage)\nstderr:\n%s", code, exitUsage, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "toktape chat: needs a terminal to read keys from") ||
+		!strings.Contains(stderr.String(), "toktape record --prompt") {
+		t.Errorf("stderr does not name what chat needs and the script way:\n%s", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "could not open a new TTY") {
+		t.Errorf("the screen's raw error came out:\n%s", stderr.String())
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the server saw %d requests before the refusal, want 0", n)
+	}
+	if tapes, _ := filepath.Glob(filepath.Join(out, "*"+tape.Ext)); len(tapes) != 0 {
+		t.Errorf("a refused chat wrote %v", tapes)
+	}
+}
+
+// chatKeysAvailable: stdin that is a terminal is enough, and so is a
+// controlling terminal when it is not; neither is a refusal. The controlling
+// terminal is not even asked when stdin is one.
+func TestChatKeysAvailableRule(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stdinTerm  bool
+		controlled bool
+		want       bool
+		asked      bool
+	}{
+		{"stdin is a terminal", true, false, true, false},
+		{"stdin is a pipe, a controlling terminal opens", false, true, true, true},
+		{"stdin is a pipe, none opens", false, false, false, true},
+	} {
+		asked := false
+		got := chatKeysAvailable(tc.stdinTerm, func() bool { asked = true; return tc.controlled })
+		if got != tc.want || asked != tc.asked {
+			t.Errorf("%s: available %v (asked %v), want %v (asked %v)", tc.name, got, asked, tc.want, tc.asked)
+		}
+	}
+}
+
 // brokenAfter is a stdout that takes writes until the chat screen has left the
-// alternate screen and then fails them all with EPIPE: the reader of a card
-// that is written when the session is over.
+// alternate screen and then fails them all: with EPIPE by default, the reader of
+// a card that is written when the session is over, or with err when one is set
+// (EIO, the terminal a hangup closed).
 type brokenAfter struct {
 	mu     sync.Mutex
 	b      bytes.Buffer
 	broken bool
+	err    error
 }
 
 func (w *brokenAfter) String() string {
@@ -290,6 +476,9 @@ func (w *brokenAfter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.broken {
+		if w.err != nil {
+			return 0, &os.PathError{Op: "write", Path: "/dev/tty", Err: w.err}
+		}
 		return 0, &os.PathError{Op: "write", Path: "|1", Err: syscall.EPIPE}
 	}
 	w.b.Write(p)

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
 	"github.com/midagedev/toktape/internal/tape"
@@ -184,10 +186,32 @@ func runChat(ctx context.Context, c *cli, args []string) int {
 		return c.fail(failure{
 			code: exitUsage,
 			msg:  "toktape chat: needs a terminal on stdout; a chat is typed on the screen",
-			hint: "to record fixed prompts from a script, use toktape record --prompt TEXT",
+			hint: chatScriptHint,
+		})
+	}
+	if tuiInput == nil && !chatKeysAvailable(term.IsTerminal(os.Stdin.Fd()), controllingTerminal) {
+		return c.fail(failure{
+			code: exitUsage,
+			msg:  "toktape chat: needs a terminal to read keys from; stdin is not one and there is no controlling terminal to open instead",
+			hint: chatScriptHint,
 		})
 	}
 	return chatTUI(ctx, c, opts, cfg)
+}
+
+// chatScriptHint is what both refusals for a missing terminal point to: the
+// non-interactive way to put prompts to a server and get a tape.
+const chatScriptHint = "to record fixed prompts from a script, use toktape record --prompt TEXT"
+
+// chatKeysAvailable says whether the chat screen has a place to read keys from
+// (recgap4, 2026-12-06): stdin when it is a terminal, otherwise the controlling
+// terminal, which is what bubbletea opens in its place (/dev/tty). A process
+// with neither — a script, cron, an ssh without a pty, an agent's shell — made
+// bubbletea fail with its own "could not open a new TTY: open /dev/tty: no such
+// device or address" after the session had already been opened against the
+// server. tuiInput, the test seam, stands in for keys and skips the question.
+func chatKeysAvailable(stdinIsTerminal bool, controllingTerminal func() bool) bool {
+	return stdinIsTerminal || controllingTerminal()
 }
 
 // chatTUI runs one session under the chat screen and, once the screen is
@@ -387,10 +411,11 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		return code
 	}
 	if stop != nil {
-		// The stop is exit 6 and its line the one line. A pipe that broke is
-		// that line's news already: when the card failed on the same break, a
-		// second line saying "stdout closed" would be the stop twice.
-		if werr != nil && !(stop.Sig == syscall.SIGPIPE && interrupt.IsBrokenPipe(werr)) {
+		// The stop is exit 6 and its line the one line. What the stop took
+		// away is that line's news already: a card that failed on the same
+		// break, or on the terminal the hangup closed, would be the stop said
+		// twice.
+		if werr != nil && !stopExplains(stop, werr) {
 			c.outputLost(werr, arts.tape)
 		}
 		return c.reportChatStopped(stop, tp, arts)
@@ -402,6 +427,20 @@ func chatTUI(ctx context.Context, c *cli, opts recorder.Options, cfg recordConfi
 		fmt.Fprint(c.stderr, chatSavedNote(arts))
 	}
 	return exitOK
+}
+
+// stopExplains says whether a failed write of the card is what stop already
+// took away: a broken pipe after SIGPIPE, and any write at all after SIGHUP,
+// because the terminal the card goes to is the thing that hung up (recgap4,
+// 2026-12-06; a write to a hung-up pty fails with EIO, not EPIPE).
+func stopExplains(stop *interrupt.Signal, werr error) bool {
+	switch stop.Sig {
+	case syscall.SIGPIPE:
+		return interrupt.IsBrokenPipe(werr)
+	case syscall.SIGHUP:
+		return true
+	}
+	return false
 }
 
 // reportChatStopped is the one line a stopped chat ends with, after its tape is

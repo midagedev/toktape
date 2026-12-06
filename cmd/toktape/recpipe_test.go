@@ -37,6 +37,12 @@ func TestMain(m *testing.M) {
 			// no terminal does not have: the keys come on stdin.
 			tuiInput = os.Stdin
 		}
+		if os.Getenv("TOKTAPE_CHAT_NO_KEYS") == "1" {
+			// the stdout check is passed the same way, and tuiInput is left
+			// nil: the child asks the real question about its keys, which a
+			// process in a session of its own with no terminal answers no.
+			chatNeedsTerminal = false
+		}
 		pinCollectors = func(o recorder.Options) recorder.Options {
 			o.FSRoot = root
 			o.GPU = gpu.Null{}
@@ -459,10 +465,9 @@ func TestWatchPipesWrapsStdoutForAScreen(t *testing.T) {
 	}
 }
 
-// pipeWatch: chat watches both streams though it is not a session stop (SIGHUP
-// still ends its screen the old way); a plain record and eval watch stderr; the
-// other screens and the verbs that write one result watch nothing, so
-// `toktape ls | head` ends the way a pipeline expects.
+// pipeWatch: chat watches both streams, its screen being stdout; a plain record
+// and eval watch stderr; the other screens and the verbs that write one result
+// watch nothing, so `toktape ls | head` ends the way a pipeline expects.
 func TestPipeWatchPerVerb(t *testing.T) {
 	for _, tc := range []struct {
 		verb          string

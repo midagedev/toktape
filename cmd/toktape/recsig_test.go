@@ -515,11 +515,13 @@ func pipeStandIn(t *testing.T) *os.File {
 }
 
 // SIGHUP and a broken pipe are a stop (sessionStops decides both) for the
-// verbs that keep their work and never hold the screen, and for those alone.
-// "Hold the screen" is decided from the mode that runs (recgap, 2026-12-06):
-// --tui with stdout on a pipe falls back to progress lines (record.go), and a
-// dropped ssh must stop that run with its partial tape, not kill it.
-func TestSessionStopsOnlyThePlainVerbs(t *testing.T) {
+// verbs that keep their work, and for those alone: a recording or an eval, and
+// chat, whose session is saved with the turn in flight cut (recgap4,
+// 2026-12-06). A recording's screen is not one that stops, and "holds the
+// screen" is decided from the mode that runs (recgap, 2026-12-06): --tui with
+// stdout on a pipe falls back to progress lines (record.go), and a dropped ssh
+// must stop that run with its partial tape, not kill it.
+func TestSessionStopsOnlyTheVerbsThatKeepTheirWork(t *testing.T) {
 	for _, tc := range []struct {
 		verb  string
 		args  []string
@@ -540,8 +542,10 @@ func TestSessionStopsOnlyThePlainVerbs(t *testing.T) {
 		{"record", []string{"record", "--tui", "--url", "x"}, false, true},
 		{"eval", []string{"eval", "--suite", "kmmlu"}, true, true},
 		{"eval", []string{"eval", "--suite", "kmmlu"}, false, true},
-		{"chat", []string{"chat"}, true, false},
-		{"chat", []string{"chat"}, false, false},
+		// chat joined the stops in recgap4: a hangup used to kill the screen
+		// with the conversation unsaved
+		{"chat", []string{"chat"}, true, true},
+		{"chat", []string{"chat"}, false, true},
 		{"play", []string{"play", "x.tape"}, true, false},
 		{"render", []string{"render", "x.tape"}, false, false},
 		{"decide", []string{"decide"}, false, false},

@@ -51,11 +51,14 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 // SIGHUP — a dropped ssh with a pty — and a broken stdout or stderr pipe — a
 // dropped ssh without one (recsig, 2026-12-06; recgap, 2026-12-06; renamed from
 // hangupStops by recgap2, 2026-12-06, when the name stopped covering the
-// second). The verbs it says yes for keep their finished work when stopped
-// and never hold the screen: eval and a recording are those. A recording whose
-// live screen runs is not, because the screen owns the terminal that just went
-// away and its own restore has nothing left to do; chat and play are screens
-// always (chat's pipes are pipeWatch's). Every other verb keeps the default, which ends the process, so
+// second). The verbs it says yes for keep their finished work when stopped:
+// eval, a recording, and chat (recgap4, 2026-12-06). A recording whose live
+// screen runs is not, because the screen owns the terminal that just went away
+// and its own restore has nothing left to do; play is a screen too. chat is a
+// screen as well, and is a stop all the same: what a hangup would cost it is
+// the user's whole conversation, and saving the session needs no terminal (the
+// tape is a file; the card that cannot be shown is the stop's news already, see
+// chatTUI). Every other verb keeps the default, which ends the process, so
 // `toktape ls | head` still ends the way a pipeline expects.
 //
 // The pipe half rests on the same fact as the SIGHUP half: a verb that keeps
@@ -63,7 +66,7 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 // EPIPE on the next write, not as SIGHUP.
 func sessionStops(verb string, args []string, stdout io.Writer) bool {
 	switch verb {
-	case "eval":
+	case "eval", "chat":
 		return true
 	case "record":
 		return recordRunsPlain(args, stdout)
@@ -114,13 +117,9 @@ func tuiAsked(args []string) bool {
 // session to stop (it ends like a signal does: the turn in flight is cut, the
 // session saved, exit 6), and its card is written to stdout when the session is
 // over, where SIGPIPE would otherwise end the process with the tape saved and
-// nothing said. chat is not in sessionStops: SIGHUP, a dropped terminal, still
-// ends a screen the old way.
+// nothing said.
 func pipeWatch(verb string, args []string, stdout io.Writer) (pipes, screen bool) {
-	if verb == "chat" {
-		return true, true
-	}
-	return sessionStops(verb, args, stdout), false
+	return sessionStops(verb, args, stdout), verb == "chat"
 }
 
 // runMain is main with its streams and arguments given: the one place the

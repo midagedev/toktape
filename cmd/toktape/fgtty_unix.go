@@ -15,3 +15,14 @@ func foregroundGroup(tty *os.File) bool {
 	pgrp, err := unix.IoctlGetInt(int(tty.Fd()), unix.TIOCGPGRP)
 	return err == nil && pgrp == unix.Getpgrp()
 }
+
+// controllingTerminal says whether a person can be typed to through this
+// process's controlling terminal, by the rule foregroundTTY applies: /dev/tty
+// opens and the process is in its foreground group.
+func controllingTerminal() bool {
+	tty, ok := foregroundTTY()
+	if ok {
+		tty.Close()
+	}
+	return ok
+}
