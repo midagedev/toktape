@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/midagedev/toktape/internal/server"
 )
 
 // What every request carries. One user message, temperature 0, seed 0, no
@@ -191,8 +193,14 @@ func (a *asker) post(ctx context.Context, body []byte) (reply, error) {
 		cancel()
 		answered := time.Now()
 		switch {
-		case ctx.Err() != nil:
-			return reply{}, ctx.Err()
+		case err != nil && server.ClientCancelled(ctx, err):
+			// The connection, or its body, failed under a ctx that ended: the
+			// stop's, whatever words the transport used for it. Only a transport
+			// failure is asked. A status the server answered is the item's own
+			// result below, a 4xx that arrived just before the stop included:
+			// asked of ctx alone, it was dropped as a stop and the item left no
+			// error record (recgap6, 2026-12-06).
+			return reply{}, stoppedBy(ctx, err)
 		case wallHit:
 			// The per-item wall limit is the bound that matters for a model
 			// that reasons: a retry would only spend it again.
@@ -216,12 +224,24 @@ func (a *asker) post(ctx context.Context, body []byte) (reply, error) {
 			if a.say != nil {
 				a.say(fmt.Sprintf("retry %d/%d in %s: %s", attempt+1, len(retrySleeps), retrySleeps[attempt], last))
 			}
+			// A stop in the wait before a retry is the stop's: the item never got
+			// its answer, and a retry the stop prevented is no failure to record.
 			if !sleepOrDone(ctx, a.sleep, retrySleeps[attempt]) {
 				return reply{}, ctx.Err()
 			}
 		}
 	}
 	return reply{}, &itemError{fmt.Sprintf("gave up after %d tries: %s", len(retrySleeps)+1, last)}
+}
+
+// stoppedBy is the error of an item whose request the stop cut: ctx's own,
+// which the run keeps as the Stopped's cause, or err when ctx is live and only
+// err says it was cancelled.
+func stoppedBy(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	return err
 }
 
 // sleepOrDone waits d (through sleep when a test gave one) and reports false

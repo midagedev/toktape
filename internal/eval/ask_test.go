@@ -167,3 +167,99 @@ func TestPostEndedByTheContextIsNotAnItemError(t *testing.T) {
 		t.Errorf("err = %v, want context.Canceled and no item error", err)
 	}
 }
+
+// stubTransport is a transport written as a function: the test decides what
+// the connection says and when the run's context ends.
+type stubTransport func(*http.Request) (*http.Response, error)
+
+func (f stubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func stubStatus(code int, body string) *http.Response {
+	return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+}
+
+// A stop is the item's only when the request was cut by it (recgap6,
+// 2026-12-06). post asked ctx alone before it looked at the answer, so a 4xx the
+// server had answered, with the stop arriving a moment after it, was dropped as
+// a stop: the run left no error record for an item the server had refused. The
+// rule is the one every stoppable request here asks (server.ClientCancelled),
+// of a transport failure only: the connection, or its body, failing under a ctx
+// that ended is the stop's, whatever words the transport used; a status the
+// server answered is the item's whenever the stop came. A retry the stop
+// prevented is still the stop's: the item never got its answer.
+//
+// The stop ends the ctx inside the transport, as the answer arrives, which is
+// the order a real server and a real signal can take.
+//
+// FAIL-first: with the switch back to `case ctx.Err() != nil` first, the 4xx
+// and the 200 rows are a stop, and the last-try 503 row is a stop in place of
+// "gave up".
+func TestPostAnsweredStatusIsTheItemsWhenTheStopFollows(t *testing.T) {
+	reset := errors.New("read tcp 127.0.0.1:50000->127.0.0.1:8080: use of closed network connection")
+	const ok = `{"choices":[{"message":{"content":"C"}}]}`
+	for _, tc := range []struct {
+		name    string
+		stopAt  int // the try whose answer the stop arrives with
+		answer  func(try int) (*http.Response, error)
+		want    string // "stop", "reply", or the words of the item error
+		wantTry int
+	}{
+		{"a 4xx answered as the stop arrived", 1,
+			func(int) (*http.Response, error) { return stubStatus(400, "context too long"), nil },
+			"HTTP 400: context too long", 1},
+		{"a 200 answered as the stop arrived", 1,
+			func(int) (*http.Response, error) { return stubStatus(200, ok), nil },
+			"reply", 1},
+		{"a transient status at the last try as the stop arrived", 5,
+			func(int) (*http.Response, error) { return stubStatus(503, "busy"), nil },
+			"gave up after 5 tries: HTTP 503: busy", 5},
+		{"a transient status whose retry the stop prevented", 1,
+			func(int) (*http.Response, error) { return stubStatus(503, "busy"), nil },
+			"stop", 1},
+		{"a closed connection under the stop", 1,
+			func(int) (*http.Response, error) { return nil, reset }, "stop", 1},
+		{"a body cut under the stop", 1,
+			func(int) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotestErrReader{reset}), Header: http.Header{}}, nil
+			}, "stop", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var tries int
+			a := &asker{
+				http: &http.Client{Transport: stubTransport(func(*http.Request) (*http.Response, error) {
+					tries++
+					if tries == tc.stopAt {
+						cancel()
+					}
+					return tc.answer(tries)
+				})},
+				url: "http://stub.invalid", timeout: time.Minute, sleep: func(time.Duration) {},
+			}
+			r, err := a.post(ctx, []byte(`{}`))
+			switch tc.want {
+			case "stop":
+				if !errors.Is(err, context.Canceled) || isItemError(err) {
+					t.Errorf("err = %v, want the context's and no item error", err)
+				}
+			case "reply":
+				if err != nil || r.content != "C" {
+					t.Errorf("post = %+v, %v, want the reply the server answered", r, err)
+				}
+			default:
+				if !isItemError(err) || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("err = %v, want an item error holding %q", err, tc.want)
+				}
+			}
+			if tries != tc.wantTry {
+				t.Errorf("%d tries, want %d", tries, tc.wantTry)
+			}
+		})
+	}
+}
+
+// iotestErrReader fails every read with err.
+type iotestErrReader struct{ err error }
+
+func (r iotestErrReader) Read([]byte) (int, error) { return 0, r.err }

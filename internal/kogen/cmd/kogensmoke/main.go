@@ -32,6 +32,7 @@ import (
 	"github.com/midagedev/toktape/internal/eval"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/kogen"
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -193,7 +194,7 @@ func run(ctx context.Context, client *http.Client, cfg config, w io.Writer) *tap
 		rec := tape.EvalRecord{Index: i, Suite: suite, ItemID: it.ID, Family: it.Family, Request: body, SentAt: time.Since(started)}
 		rep, err := ask(ctx, client, url, body, cfg.timeout, cfg.sleep, func(s string) { fmt.Fprintf(w, "%-9s %s\n", it.ID, s) })
 		rec.Elapsed = time.Since(started) - rec.SentAt
-		if err != nil && ctx.Err() != nil {
+		if stopped(ctx, err) {
 			break
 		}
 		if err != nil {
@@ -330,17 +331,34 @@ type reply struct {
 	thinkLeak                      bool
 }
 
+// stopped says whether err is ask's stop: the ctx's own error, which is all ask
+// returns for a request the stop cut. An item's failure (a status the server
+// answered, a reply that is no chat completion) is not one, whenever the stop
+// came: it is the item's error record (recgap6, 2026-12-06).
+func stopped(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
 // ask posts one body and reads the first choice, retrying a transport
 // failure or a 429/502/503/504 after each of retrySleeps; any other status
 // ends the item. Invalid UTF-8 in the reply decodes to U+FFFD, which the
 // health census counts.
+//
+// A stop is returned (as ctx.Err()) only for a request it cut: a transport
+// failure under a ctx that ended (server.ClientCancelled, the rule of every
+// stoppable request here), or the wait before a retry. A status the server
+// answered is the item's own result, a 4xx that arrived just before the stop
+// included, and a 200 answered as the stop arrived is an answer.
 func ask(ctx context.Context, client *http.Client, url string, body []byte, timeout time.Duration, sleep func(time.Duration), say func(string)) (reply, error) {
 	var last string
 	for attempt := 0; attempt <= len(retrySleeps); attempt++ {
 		raw, status, err := post(ctx, client, url, body, timeout)
 		switch {
-		case ctx.Err() != nil:
-			return reply{}, ctx.Err()
+		case err != nil && server.ClientCancelled(ctx, err):
+			if cause := ctx.Err(); cause != nil {
+				return reply{}, cause
+			}
+			return reply{}, err
 		case err != nil:
 			last = err.Error()
 		case status == http.StatusTooManyRequests || status == http.StatusBadGateway ||
@@ -355,6 +373,11 @@ func ask(ctx context.Context, client *http.Client, url string, body []byte, time
 			say(fmt.Sprintf("retry %d/%d in %s: %s", attempt+1, len(retrySleeps), retrySleeps[attempt], last))
 			if sleep != nil {
 				sleep(retrySleeps[attempt])
+				// the stop in the wait is the stop's, as in the real wait below:
+				// the item never got its answer
+				if ctx.Err() != nil {
+					return reply{}, ctx.Err()
+				}
 			} else {
 				t := time.NewTimer(retrySleeps[attempt])
 				select {

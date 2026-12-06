@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -261,5 +263,121 @@ func TestSelectItems(t *testing.T) {
 	}
 	if got, _ := selectItems(all, " "); len(got) != len(all) {
 		t.Errorf("empty selection kept %d of %d", len(got), len(all))
+	}
+}
+
+// stubTransport is a transport written as a function: the test decides what
+// the connection says and when the run's context ends.
+type stubTransport func(*http.Request) (*http.Response, error)
+
+func (f stubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func stubStatus(code int, body string) *http.Response {
+	return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+}
+
+// failingBody is a response body whose read fails with err.
+type failingBody struct{ err error }
+
+func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
+func (b failingBody) Close() error             { return nil }
+
+// A stop is the item's only when the request was cut by it (recgap6,
+// 2026-12-06). ask asked ctx alone before it looked at the answer, so a 4xx the
+// server had answered, with the stop arriving a moment after it, was dropped as
+// a stop and the item left no error record. The rule is the one every
+// stoppable request here asks (server.ClientCancelled), of a transport failure
+// only; a status the server answered is the item's whenever the stop came, and
+// a retry the stop prevented is the stop's. The stop ends the ctx inside the
+// transport, as the answer arrives.
+//
+// FAIL-first: with ask's switch back to `case ctx.Err() != nil` first, the 4xx,
+// the 200 and the last-try 503 rows are a stop.
+func TestAskAnsweredStatusIsTheItemsWhenTheStopFollows(t *testing.T) {
+	reset := errors.New("read tcp 127.0.0.1:50000->127.0.0.1:8080: use of closed network connection")
+	for _, tc := range []struct {
+		name   string
+		stopAt int // the try whose answer the stop arrives with
+		answer func() (*http.Response, error)
+		want   string // "stop", "reply", or the words of the item's error
+		tries  int
+	}{
+		{"a 4xx answered as the stop arrived", 1,
+			func() (*http.Response, error) { return stubStatus(400, "context too long"), nil }, "HTTP 400: context too long", 1},
+		{"a 200 answered as the stop arrived", 1,
+			func() (*http.Response, error) { return stubStatus(200, string(chat("네.", "stop"))), nil }, "reply", 1},
+		{"a transient status at the last try as the stop arrived", 5,
+			func() (*http.Response, error) { return stubStatus(503, "busy"), nil }, "gave up after 5 tries: HTTP 503: busy", 5},
+		{"a transient status whose retry the stop prevented", 1,
+			func() (*http.Response, error) { return stubStatus(503, "busy"), nil }, "stop", 1},
+		{"a closed connection under the stop", 1,
+			func() (*http.Response, error) { return nil, reset }, "stop", 1},
+		{"a body cut under the stop", 1,
+			func() (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: failingBody{reset}, Header: http.Header{}}, nil
+			}, "stop", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var tries int
+			client := &http.Client{Transport: stubTransport(func(*http.Request) (*http.Response, error) {
+				tries++
+				if tries == tc.stopAt {
+					cancel()
+				}
+				return tc.answer()
+			})}
+			rep, err := ask(ctx, client, "http://stub.invalid", []byte("{}"), time.Minute, func(time.Duration) {}, func(string) {})
+			switch tc.want {
+			case "stop":
+				if !stopped(ctx, err) {
+					t.Errorf("err = %v, want the stop", err)
+				}
+			case "reply":
+				if err != nil || rep.content != "네." {
+					t.Errorf("ask = %+v, %v, want the reply the server answered", rep, err)
+				}
+			default:
+				if err == nil || stopped(ctx, err) || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("err = %v, want the item's error holding %q", err, tc.want)
+				}
+			}
+			if tries != tc.tries {
+				t.Errorf("%d tries, want %d", tries, tc.tries)
+			}
+		})
+	}
+}
+
+// run keeps the item a server refused when the stop followed, and drops the one
+// the stop cut (recgap6, 2026-12-06): the refused item is an error record in
+// the tape, the items after it are not asked, and the warning counts it among
+// the items finished.
+//
+// FAIL-first: with run breaking on `err != nil && ctx.Err() != nil` the refused
+// item has no record and the tape holds nothing.
+func TestRunKeepsARefusedItemThatOverlappedAStop(t *testing.T) {
+	items := kogen.Items()[:3]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var asked int
+	client := &http.Client{Transport: stubTransport(func(*http.Request) (*http.Response, error) {
+		asked++
+		cancel()
+		return stubStatus(400, "context too long"), nil
+	})}
+	var out bytes.Buffer
+	cfg := config{base: "http://stub.invalid", model: "m", maxTokens: 2048, timeout: time.Minute, set: embedded(), items: items}
+	tp := run(ctx, client, cfg, &out)
+
+	if asked != 1 {
+		t.Errorf("%d requests were sent, want 1: the stop ends the asking", asked)
+	}
+	if len(tp.Evals) != 1 || !strings.Contains(tp.Evals[0].Error, "HTTP 400: context too long") {
+		t.Fatalf("records %+v, want the one error record of the refused item", tp.Evals)
+	}
+	if want := "stopped after 1 of 3 items: interrupted"; !strings.Contains(strings.Join(tp.Summary.Warnings, "\n"), want) {
+		t.Errorf("warnings %q lack %q", tp.Summary.Warnings, want)
 	}
 }
