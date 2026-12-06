@@ -427,8 +427,9 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // deadline that passed while ctx was live (an http.Client.Timeout), which is
 // the transport's and no one's cancel.
 //
-// FAIL-first: with the POST's test back to isClientCancel(err) the first row
-// is "server: POST /v1/chat/completions: ...", without the prefix.
+// FAIL-first: with the POST's test back to a bare errors.Is(err, Canceled or
+// DeadlineExceeded) the first row is "server: POST /v1/chat/completions: ...",
+// without the prefix.
 func TestPostCutByATransportErrorUnderACancelledContextIsACancel(t *testing.T) {
 	reset := errors.New("read tcp 127.0.0.1:50000->127.0.0.1:8080: use of closed network connection")
 	for _, tc := range []struct {
@@ -485,7 +486,7 @@ func TestPostCutByATransportErrorUnderACancelledContextIsACancel(t *testing.T) {
 // refusal is also what a stop that comes a moment later must not turn into a
 // cancel: the context is cancelled once the 500 is in hand.
 //
-// FAIL-first: with the non-2xx return wrapped by cancelledStream the error
+// FAIL-first: with the non-2xx return wrapped by CancelledStream the error
 // opens CancelledPrefix and both checks fail.
 func TestStreamRefusalIsNotACancelAndCarriesItsStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -508,5 +509,86 @@ func TestStreamRefusalIsNotACancelAndCarriesItsStatus(t *testing.T) {
 	recs, rerr := RunConcurrent(context.Background(), New(srv.URL), []StreamRequest{{}}, nil)
 	if rerr == nil || len(recs) != 1 || IsCancelled(recs[0].Error) || !strings.Contains(recs[0].Error, "500") {
 		t.Errorf("RunConcurrent: err %v, records %+v; want one failed stream with the status and no cancel prefix", rerr, recs)
+	}
+}
+
+// bodyFunc is a response body written as a function: the test decides what the
+// read says and when the context ends.
+type bodyFunc func(p []byte) (int, error)
+
+func (f bodyFunc) Read(p []byte) (int, error) { return f(p) }
+func (f bodyFunc) Close() error               { return nil }
+
+// A read the cancel cut in the middle of the answer is a cancel whatever the
+// transport called it, and a read that failed with the clock of something else
+// is not (recgap5, 2026-12-06): the mid-body path asks the one rule the POST
+// asks, ClientCancelled(ctx, err). It used to ask a bare "is this error
+// Canceled or DeadlineExceeded", so the two halves of one stream disagreed in
+// both directions: a reset or a closed connection under a cancelled ctx was
+// "the server may have crashed" mid-answer (and "cancelled" at the POST), and a
+// DeadlineExceeded with ctx still live — an http.Client.Timeout reading the
+// body — was a cancel mid-answer and a failure at the POST.
+//
+// The body gives one token and then fails; the rows say whether ctx is
+// cancelled as it does, and with what. The rows that are not cancels keep the
+// server-blaming sentence and the cause.
+//
+// FAIL-first: with midStreamReadError back to errors.Is(err, Canceled) ||
+// errors.Is(err, DeadlineExceeded) the first row reads as a failure and the
+// third reads as a cancel.
+func TestMidBodyReadFailureIsACancelOnlyUnderTheRuleThePOSTUses(t *testing.T) {
+	reset := errors.New("read tcp 127.0.0.1:50000->127.0.0.1:8080: use of closed network connection")
+	for _, tc := range []struct {
+		name      string
+		cancelled bool // ctx is cancelled inside the read, before it fails
+		err       error
+		cancel    bool
+	}{
+		{"closed connection under a cancelled ctx", true, reset, true},
+		{"context canceled under a cancelled ctx", true, context.Canceled, true},
+		{"deadline in the body read, ctx live", false, context.DeadlineExceeded, false},
+		{"closed connection, ctx live", false, reset, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			chunk := []byte(fmt.Sprintf("data: %s\n\n", `{"id":"c","choices":[{"index":0,"delta":{"content":"w"}}]}`))
+			sent := false
+			hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: bodyFunc(func(p []byte) (int, error) {
+						if !sent {
+							sent = true
+							return copy(p, chunk), nil
+						}
+						if tc.cancelled {
+							cancel()
+						}
+						return 0, tc.err
+					})}, nil
+			})}
+			c := New("http://stub.invalid", WithHTTPClient(hc))
+			recs, err := RunConcurrent(ctx, c, []StreamRequest{{}}, nil)
+			if err == nil || len(recs) != 1 {
+				t.Fatalf("err = %v with %d records; want one failed stream", err, len(recs))
+			}
+			msg := recs[0].Error
+			if got := IsCancelled(msg); got != tc.cancel {
+				t.Fatalf("IsCancelled(%q) = %v, want %v", msg, got, tc.cancel)
+			}
+			if !errors.Is(err, tc.err) {
+				t.Errorf("the transport's own error is lost in the wrap: %v", err)
+			}
+			if tc.cancel {
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("a cancel whose read error was not Canceled lost the cause: %v", err)
+				}
+				if want := CancelledPrefix + " after 1 tokens: "; !strings.HasPrefix(msg, want) {
+					t.Errorf("record Error = %q, want it to open %q", msg, want)
+				}
+			} else if want := "server: the connection closed mid-answer after 1 tokens"; !strings.HasPrefix(msg, want) {
+				t.Errorf("a failure of the body's own = %q, want it to open %q", msg, want)
+			}
+		})
 	}
 }
