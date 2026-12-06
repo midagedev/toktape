@@ -214,7 +214,18 @@ func parseReply(body []byte, turn int) (reply, error) {
 // post spells it once and RunEpisode reads it, as the server package spells a
 // cancel with CancelledStream and its readers ask IsCancelled (recgap5,
 // 2026-12-06).
-type requestCut struct{ err error }
+//
+// retryCut says what was cut. False: the request was in flight, and its
+// connection or body failed under the context's end. True: the request had
+// already failed on its own account (a transient status, or a connection that
+// failed with the context still live) and the end only prevented its retry; err
+// is that failure, not the cause. RunEpisode classes the two apart, for the wall
+// cap (recgap6, 2026-12-06): an outage the clock happened to end during its
+// backoff is the server's, as it is when the retries run out first.
+type requestCut struct {
+	err      error
+	retryCut bool
+}
 
 func (e *requestCut) Error() string { return e.err.Error() }
 func (e *requestCut) Unwrap() error { return e.err }
@@ -225,6 +236,13 @@ func isRequestCut(err error) bool {
 	return errors.As(err, &cut)
 }
 
+// isRetryCut says whether err is a cut that only prevented a retry (see
+// requestCut): the request had failed before the context ended.
+func isRetryCut(err error) bool {
+	var cut *requestCut
+	return errors.As(err, &cut) && cut.retryCut
+}
+
 // post sends one request, retrying the transient failures. A non-200 is an
 // error that names the status.
 //
@@ -232,8 +250,11 @@ func isRequestCut(err error) bool {
 // the context's, and is returned as a requestCut without a retry; whether it is
 // one is the rule every stoppable request here asks, server.ClientCancelled. A
 // status the server answered never is: the server failed on its own account,
-// whenever the stop arrived. A transient status whose retry the context's end
-// prevented is a cut too, because the request never got its answer.
+// whenever the stop arrived. A failure that earned a retry the context's end
+// then prevented (a transient status, or a connection that failed with the
+// context still live) is returned as a requestCut with retryCut set: the request
+// never got its answer, and RunEpisode reads who ended the episode off the
+// context (the stop's; the wall's is the failure's).
 func (c *Config) post(ctx context.Context, body []byte) ([]byte, error) {
 	client := c.HTTP
 	if client == nil {
@@ -266,19 +287,21 @@ func (c *Config) post(ctx context.Context, body []byte) ([]byte, error) {
 			}
 		}
 		if transport && server.ClientCancelled(ctx, err) {
-			return nil, &requestCut{err}
+			return nil, &requestCut{err: err}
 		}
 		last = err
 		if !retry || try >= len(c.Retries) {
 			return nil, last
 		}
 		if ctx.Err() != nil {
-			return nil, &requestCut{last}
+			return nil, &requestCut{err: last, retryCut: true}
 		}
 		select {
 		case <-time.After(c.Retries[try]):
 		case <-ctx.Done():
-			return nil, &requestCut{ctx.Err()}
+			// the failure that earned the wait stays the error's words, not the
+			// context's: it is what the episode ends on when the wall cut the wait
+			return nil, &requestCut{err: last, retryCut: true}
 		}
 	}
 }
@@ -374,10 +397,18 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 			// A context that ended is the reason only for a request it cut
 			// (isRequestCut): a failure the server made on its own account is
 			// an env end whenever a stop or the wall cap came after it.
+			//
+			// One rule for a failure whose retry the end prevented (isRetryCut),
+			// so the same outage is not classed by the clock: for the stop it is
+			// the stop's (the episode never reached its end, and is dropped); for
+			// the wall it is the server's, an env end naming the failure, as it
+			// is when the retries run out first. The wall is the episode's
+			// budget only for a request in flight when it ended, whose answer it
+			// cut.
 			switch {
 			case ctx.Err() != nil && isRequestCut(err):
 				st.envErr = interruptedPrefix + ctx.Err().Error()
-			case ectx.Err() != nil && isRequestCut(err):
+			case ectx.Err() != nil && isRequestCut(err) && !isRetryCut(err):
 				st.capped = true // the wall cap, in the middle of a request
 			default:
 				st.envErr = "request: " + err.Error()

@@ -217,3 +217,69 @@ func TestWallCapIsARequestTheClockCutNotAnAnswer(t *testing.T) {
 		})
 	}
 }
+
+// One outage is one class, whenever the wall cap ends (recgap6, 2026-12-06). A
+// 503 that exhausted its retries was an env end, and the same 503 with the
+// episode's clock ending in the wait before its retry (or as the status
+// arrived) was a capped episode, which is in N as a budget failure: the class
+// depended on where the wall fell. The rule now: the wall is the episode's
+// budget only for a request in flight when it ended, whose answer it cut; a
+// request that had already failed on its own account (a transient status, or a
+// connection that failed with the context still live) and whose retry the wall
+// prevented is the server's, an env end that names the failure. The stop's
+// reading is unchanged: it drops the episode (interrupted), whichever way it
+// fell (TestEpisodeIsInterruptedOnlyByARequestTheStopCut).
+//
+// FAIL-first: with RunEpisode back to `ectx.Err() != nil && isRequestCut(err)`
+// the three failed-first rows are budget; the in-flight rows stay budget either
+// way.
+func TestWallCapAfterAFailureIsTheServersNotTheBudget(t *testing.T) {
+	refused := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
+	for _, tc := range []struct {
+		name    string
+		retries []time.Duration
+		// try is the transport's answer; waitWall holds it until the wall ends
+		try      func(n int) (*http.Response, error)
+		waitWall bool
+		env      string // the failure's words in the env error; empty: the episode is capped
+	}{
+		{"503, the wall ends in the wait before the retry", []time.Duration{time.Hour},
+			func(int) (*http.Response, error) { return stubStatus(503, "busy"), nil }, false, "HTTP 503: busy"},
+		{"503 answered as the wall ends", []time.Duration{time.Hour},
+			func(int) (*http.Response, error) { return stubStatus(503, "busy"), nil }, true, "HTTP 503: busy"},
+		{"connection refused, the wall ends in the wait before the retry", []time.Duration{time.Hour},
+			func(int) (*http.Response, error) { return nil, refused }, false, refused.Error()},
+		{"503 with no retry left", nil,
+			func(int) (*http.Response, error) { return stubStatus(503, "busy"), nil }, false, "HTTP 503: busy"},
+		{"a request in flight when the wall ends", []time.Duration{time.Hour},
+			func(int) (*http.Response, error) { return nil, context.DeadlineExceeded }, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := stubConfig(t, func(r *http.Request) (*http.Response, error) {
+				if tc.waitWall {
+					<-r.Context().Done()
+				}
+				return tc.try(0)
+			})
+			cfg.Retries = tc.retries
+			cfg.Wall = 40 * time.Millisecond
+			start := time.Now()
+			rec := cfg.RunEpisode(context.Background(), instance(t, "tool-io-1"), 0, 0)
+			if d := time.Since(start); d > 10*time.Second {
+				t.Fatalf("the wall did not end the wait: the episode took %s", d)
+			}
+			if tc.env == "" {
+				if rec.Outcome != tape.OutcomeBudget || rec.Error != "" {
+					t.Fatalf("outcome %q error %q, want budget (the wall cut a request in flight)", rec.Outcome, rec.Error)
+				}
+				return
+			}
+			if rec.Outcome != tape.OutcomeEnv || !strings.HasPrefix(rec.Error, "request: ") || !strings.Contains(rec.Error, tc.env) {
+				t.Fatalf("outcome %q error %q, want env naming %q", rec.Outcome, rec.Error, tc.env)
+			}
+			if got := rec.Turns[len(rec.Turns)-1].Error; !strings.Contains(got, tc.env) {
+				t.Errorf("the turn's Error %q lacks the failure's words", got)
+			}
+		})
+	}
+}

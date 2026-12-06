@@ -9,7 +9,10 @@ import (
 
 // facts are what an episode left, read by outcomeOf and by nothing else.
 type facts struct {
-	// Env is set when the sandbox, the checker or the server failed.
+	// Env is set when the sandbox, the checker or the server failed. A request
+	// that had failed (a transient status, a refused connection) when the wall
+	// cap ended is the server's: Env, not Capped, because the wall only kept it
+	// from a retry (recgap6, 2026-12-06).
 	Env string
 	// DonePassed: done was called and the checker passed.
 	DonePassed bool
@@ -22,7 +25,8 @@ type facts struct {
 	// the model's format, ended the episode.
 	CapCut bool
 	// Capped: the turn cap, the wall cap or the same call three times
-	// running ended the episode.
+	// running ended the episode. The wall cap counts for a request in flight
+	// when it ended, whose answer it cut.
 	Capped bool
 	// Done: done was called (the checker said no).
 	Done bool
