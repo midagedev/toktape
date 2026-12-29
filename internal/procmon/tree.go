@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/midagedev/toktape/internal/tape"
 )
@@ -138,10 +140,18 @@ func ReadMemPIDs(fsRoot string, pids []int) (m tape.MemSample, n int) {
 	return m, n
 }
 
+// treeRescan is how long a TreeSampler keeps the membership it found.
+// Children are only nameable through a PPid match over every process, and that
+// scan is 5 ms on a host with 800 of them (2026-12-29). Done per token, under
+// the lock every stream's token hook takes, it capped a run at about 170
+// tokens a second and stalled its streams for seconds at a time, and the tape
+// booked that to the server. A quarter of a second is 2 % of the clock.
+const treeRescan = 250 * time.Millisecond
+
 // TreeSampler is Sampler over a parent and its children: the per-token fault
-// delta of the whole tree. Every call re-scans /proc — discovery cannot be
-// cheaper than that, since children are only nameable through a PPid match —
-// so unlike Sampler there is no held handle; the scan is the read.
+// delta of the whole tree. Which processes are in the tree is scanned for at
+// most every treeRescan; a call in between reads the stat file of the
+// processes it already knows, and nothing else.
 //
 // Latches are per pid, so a child that exits stops contributing without
 // dragging the tree's counters backwards, and one that spawns mid-run starts
@@ -155,6 +165,10 @@ type TreeSampler struct {
 
 	have bool
 	last map[int]treeCounters
+
+	pids    []int     // the tree at the last scan
+	scanned time.Time // when that was
+	now     func() time.Time
 }
 
 // treeCounters is the per-pid latch: the two cumulative fault counters.
@@ -170,7 +184,7 @@ func NewTreeSamplerAt(fsRoot string, pid int) (*TreeSampler, error) {
 	if _, err := ReadMem(fsRoot, pid); err != nil {
 		return nil, err
 	}
-	return &TreeSampler{fsRoot: fsRoot, pid: pid, last: map[int]treeCounters{}}, nil
+	return &TreeSampler{fsRoot: fsRoot, pid: pid, last: map[int]treeCounters{}, now: time.Now}, nil
 }
 
 // Close releases nothing — the sampler holds no handles — and exists so the
@@ -182,27 +196,29 @@ func (s *TreeSampler) Close() error { return nil }
 // nothing to subtract from yet, so 0, 0. FaultDelta and MajDelta share one
 // timeline, exactly as the single-process sampler's do.
 func (s *TreeSampler) FaultDelta() (majDelta, minDelta uint64, err error) {
-	stats := scanStats(s.fsRoot)
-	if _, ok := stats[s.pid]; !ok {
-		return 0, 0, fmt.Errorf("procmon: pid %d: %w", s.pid, ErrNotFound)
-	}
-	children := map[int][]int{}
-	for child, st := range stats {
-		children[st.PPid] = append(children[st.PPid], child)
-	}
-	pids := []int{s.pid}
-	seen := map[int]bool{s.pid: true}
-	for i := 0; i < len(pids); i++ {
-		for _, c := range children[pids[i]] {
-			if !seen[c] {
-				seen[c] = true
-				pids = append(pids, c)
+	if now := s.now(); s.pids == nil || now.Sub(s.scanned) >= treeRescan {
+		pids, err := TreePIDs(s.fsRoot, s.pid)
+		if err != nil {
+			return 0, 0, err
+		}
+		s.pids, s.scanned = pids, now
+		// Latches for processes no longer in the tree are dropped so the map
+		// cannot grow with the run.
+		for p := range s.last {
+			if !slices.Contains(pids, p) {
+				delete(s.last, p)
 			}
 		}
 	}
 	had := s.have
-	for _, p := range pids {
-		st := stats[p]
+	for _, p := range s.pids {
+		st, err := readTreeStat(s.fsRoot, p)
+		if err != nil {
+			if p == s.pid {
+				return 0, 0, fmt.Errorf("procmon: pid %d: %w", s.pid, ErrNotFound)
+			}
+			continue // a child that exited since the scan; its counters stopped there
+		}
 		cur := treeCounters{maj: st.MajFaults, min: st.MinFaults}
 		prev, latched := s.last[p]
 		s.last[p] = cur
@@ -212,15 +228,17 @@ func (s *TreeSampler) FaultDelta() (majDelta, minDelta uint64, err error) {
 		majDelta += sub(cur.maj, prev.maj)
 		minDelta += sub(cur.min, prev.min)
 	}
-	// Latches for processes no longer in the tree are dropped so the map
-	// cannot grow with the run.
-	for p := range s.last {
-		if !seen[p] {
-			delete(s.last, p)
-		}
-	}
 	s.have = true
 	return majDelta, minDelta, nil
+}
+
+// readTreeStat reads one process's stat line.
+func readTreeStat(fsRoot string, pid int) (Stat, error) {
+	data, err := os.ReadFile(pidPath(fsRoot, pid, "stat"))
+	if err != nil {
+		return Stat{}, err
+	}
+	return ParseStat(data)
 }
 
 // MajDelta is only the major-fault delta of the tree: the sparkline's sample.

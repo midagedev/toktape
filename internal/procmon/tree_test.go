@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // treeFixture is a /proc tree shaped like the ExLlamaV3 engine's two
@@ -178,5 +179,52 @@ func TestTreeSampler(t *testing.T) {
 	writeTreePID(t, root, 3400, 3000, 1000, 77, 700, 700, 70)
 	if maj, min, err := s.FaultDelta(); err != nil || maj != 0 || min != 0 {
 		t.Errorf("FaultDelta after a new child appeared = %d, %d, %v; want 0, 0, nil", maj, min, err)
+	}
+}
+
+// TestTreeSamplerScansOnTheClockNotPerToken: between two scans a call reads
+// the processes it knows and does not look for new ones, and the next scan
+// finds a new child, baselines it, counts it from then on, and drops one that
+// left. A sampler that scans on every call counts the new child's movement
+// one step early (2026-12-29: 5 ms a token on an 800-process host held a
+// 268 tok/s run to 169).
+func TestTreeSamplerScansOnTheClockNotPerToken(t *testing.T) {
+	root := treeFixture(t)
+	s, err := NewTreeSamplerAt(root, 3000)
+	if err != nil {
+		t.Fatalf("NewTreeSamplerAt: %v", err)
+	}
+	clock := time.Unix(1000, 0)
+	s.now = func() time.Time { return clock }
+	want := func(step string, maj uint64) {
+		t.Helper()
+		if got, err := s.MajDelta(); err != nil || got != maj {
+			t.Errorf("%s: MajDelta = %d, %v; want %d, nil", step, got, err, maj)
+		}
+	}
+	want("baseline", 0)
+	writeTreePID(t, root, 3400, 3000, 1000, 77, 700, 700, 70)
+	want("a child spawned, no scan due", 0)
+	writeTreePID(t, root, 3400, 3000, 1000, 80, 700, 700, 70)
+	writeTreePID(t, root, 3100, 3000, 40000, 24, 200, 2000, 200)
+	want("still no scan: the known child's 4 only", 4)
+	clock = clock.Add(treeRescan)
+	want("the scan finds the new child and baselines it", 0)
+	writeTreePID(t, root, 3400, 3000, 1000, 86, 700, 700, 70)
+	want("the new child counts without another scan", 6)
+	if err := os.RemoveAll(filepath.Join(root, "proc", "3400")); err != nil {
+		t.Fatal(err)
+	}
+	want("a child exited between scans", 0)
+	clock = clock.Add(treeRescan)
+	want("the scan drops it", 0)
+	if _, ok := s.last[3400]; ok {
+		t.Error("the exited child's latch survived the scan")
+	}
+	if err := os.RemoveAll(filepath.Join(root, "proc", "3000")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MajDelta(); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the server exited: err = %v, want ErrNotFound", err)
 	}
 }
