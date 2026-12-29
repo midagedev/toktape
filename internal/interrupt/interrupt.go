@@ -66,9 +66,9 @@ func Name(sig os.Signal) string {
 		return "SIGINT"
 	case syscall.SIGTERM:
 		return "SIGTERM"
-	case syscall.SIGHUP:
+	case sigHUP:
 		return "SIGHUP"
-	case syscall.SIGPIPE:
+	case sigPIPE:
 		return "SIGPIPE"
 	}
 	return sig.String()
@@ -131,8 +131,8 @@ func Watch(parent context.Context, w io.Writer, o Options) (context.Context, fun
 	ctx = context.WithValue(ctx, latchKey{}, latch)
 	ch := make(chan os.Signal, 2)
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if o.Hangup && !signal.Ignored(syscall.SIGHUP) {
-		sigs = append(sigs, syscall.SIGHUP)
+	if o.Hangup && !signal.Ignored(sigHUP) {
+		sigs = append(sigs, sigHUP)
 	}
 	signal.Notify(ch, sigs...)
 	done := make(chan struct{})
@@ -190,8 +190,8 @@ func WatchPipe(parent context.Context) (ctx context.Context, wrap func(io.Writer
 	ctx, cancel := context.WithCancelCause(parent)
 	latch, _ := parent.Value(latchKey{}).(*stopLatch)
 	ch := make(chan os.Signal, 1)
-	if !signal.Ignored(syscall.SIGPIPE) {
-		signal.Notify(ch, syscall.SIGPIPE)
+	if !signal.Ignored(sigPIPE) {
+		signal.Notify(ch, sigPIPE)
 	}
 	wrap = func(w io.Writer) io.Writer { return &pipeWriter{w: w, cancel: cancel, latch: latch} }
 	var once sync.Once
@@ -230,7 +230,7 @@ type pipeWriter struct {
 func (p *pipeWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
 	if IsBrokenPipe(err) {
-		p.cancel(&Signal{Sig: syscall.SIGPIPE})
+		p.cancel(&Signal{Sig: sigPIPE})
 		if p.latch != nil {
 			p.latch.fire()
 		}

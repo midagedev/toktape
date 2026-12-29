@@ -8,6 +8,11 @@ go build ./...
 go vet ./...
 GOOS=linux GOARCH=amd64 go build ./...   # every package must cross-compile to the primary target
 GOOS=windows GOARCH=amd64 go build ./... # shipped since v0.2.5, so it is gated: procmon's !linux stubs carry it
+# The browser player (web/player) is package main for js/wasm only, so the
+# builds above skip it. It links the card and the renderers, and stopped
+# compiling on 2026-12-06 when a package under them used signals js does not
+# have; nothing said so until a deploy three weeks later.
+GOOS=js GOARCH=wasm go build -o /dev/null ./web/player
 go test ./... -count=1
 # The renderers again, a long way from here (2026-09-21): the hero was
 # recorded at 04:40 +09:00, the result modal drew the viewer's day, and the

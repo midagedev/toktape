@@ -33,6 +33,14 @@ budget=1700000
 
 version="$(cd "$repo" && git describe --tags --always --dirty 2>/dev/null || echo dev)"
 
+# Compiled before dist/ is cleared: a build that fails leaves the last good
+# dist/ where it was.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+GOOS=js GOARCH=wasm go build \
+  -ldflags "-s -w -X main.version=$version" \
+  -o "$tmp/toktape.wasm" .
+
 rm -rf dist
 mkdir -p "$out"
 cp host.js "$out/host.js"
@@ -40,9 +48,7 @@ cp host.js "$out/host.js"
 # mascot, and its provenance note); they ship from dist/ root so a page can
 # reference /mascot.png and the Worker never sees the request.
 cp ../static/*.png ../static/*.webp dist/
-GOOS=js GOARCH=wasm go build \
-  -ldflags "-s -w -X main.version=$version" \
-  -o "$out/toktape.wasm" .
+mv "$tmp/toktape.wasm" "$out/toktape.wasm"
 
 # Copied out of the toolchain at build time, never committed: wasm_exec.js is
 # the loader for the exact Go version that produced the binary, and a stale
