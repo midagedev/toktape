@@ -161,7 +161,7 @@ func TestRecordBrokenPipeKeepsTheStreams(t *testing.T) {
 			if !hasWarning(tp, marker) {
 				t.Errorf("the tape's warnings %q lack %q", tp.Summary.Warnings, marker)
 			}
-			if got := srv.gone.Load(); got != 1 {
+			if got := srv.Left(t); got != 1 {
 				t.Errorf("%d of 1 requests saw their client leave", got)
 			}
 		})
@@ -419,7 +419,7 @@ func TestRecordStdoutBrokenAtTheEnd(t *testing.T) {
 			if strings.Contains(strings.Join(tp.Summary.Warnings, "\n"), "stopped after") {
 				t.Errorf("a whole run carries a stop marker: %q", tp.Summary.Warnings)
 			}
-			if got := srv.gone.Load(); got != 0 {
+			if got := srv.Left(t); got != 0 {
 				t.Errorf("%d requests saw their client leave, want 0", got)
 			}
 		})

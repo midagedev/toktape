@@ -48,6 +48,7 @@ type stopServer struct {
 	*httptest.Server
 	asked     atomic.Int32  // generation requests that arrived
 	gone      atomic.Int32  // of them, how many saw their client leave
+	over      atomic.Int32  // of them, how many the server has finished with
 	delivered chan struct{} // closed once every stream has sent its k tokens
 }
 
@@ -98,6 +99,7 @@ func newStopServerFinishing(t *testing.T, k int, sig syscall.Signal, streams int
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body) // a Go server sees a gone client only after the body is read
 		s.asked.Add(1)
+		defer s.over.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
@@ -134,6 +136,22 @@ func newStopServerFinishing(t *testing.T, k int, sig syscall.Signal, streams int
 	s.Server = httptest.NewServer(mux)
 	t.Cleanup(s.Server.Close)
 	return s
+}
+
+// Left is how many requests saw their client leave. It waits until the server
+// has finished with every request it was asked, then counts: a run that stopped
+// returns before the server notices the closed connection, and reading the
+// count at once was red on CI now and then (2026-12-06 to 12-29; evalsig's
+// Cancelled waits for the same reason). A client that stays is still counted
+// as staying: its handler ends by the finish timer and adds nothing.
+func (s *stopServer) Left(t *testing.T) int32 {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); s.over.Load() < s.asked.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server finished with %d of %d requests", s.over.Load(), s.asked.Load())
+		}
+	}
+	return s.gone.Load()
 }
 
 // stopLine is the one stderr line a stopped recording ends with.
@@ -216,7 +234,7 @@ func TestRecordSignalKeepsTheStreams(t *testing.T) {
 			if images, _ := filepath.Glob(filepath.Join(out, "*.card.png")); len(images) != 0 {
 				t.Errorf("a partial run made an image card to post: %v", images)
 			}
-			if got := srv.gone.Load(); int(got) != tc.streams {
+			if got := srv.Left(t); int(got) != tc.streams {
 				t.Errorf("%d of %d requests saw their client leave", got, tc.streams)
 			}
 		})
