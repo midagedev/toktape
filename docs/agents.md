@@ -41,6 +41,8 @@ toktape show <id> -o json                # one published run; touches no server
 toktape reindex <id>                     # a run you own: its search row, recomputed from its record
 toktape eval --suites tools --parallel 4 # score answers, not speed; writes an eval tape
 toktape eval --table A.toktape B.toktape -o json   # eval tapes against the first; touches no server
+toktape agent --tasks fix -o json        # the model's coding score; bound the run with --tasks or --budget
+toktape agent --table a.toktape b.toktape -o json   # two such runs, task by task
 ```
 
 Two flags decide whether an invocation fits inside your own timeout.
@@ -99,14 +101,14 @@ Branch on the **exit code**, never on the message text:
 | 1 | usage | the invocation or its inputs were rejected |
 | 2 | unreachable | no server answered, or one never finished loading |
 | 3 | streams | the server answered and every stream failed |
-| 4 | unavailable | this machine lacks something the output needs (ffmpeg) |
+| 4 | unavailable | this machine lacks something the output needs (ffmpeg), or the sandbox `toktape agent` runs commands in |
 | 5 | publish | nothing was published: the service refused or was not reached, or the first-publish question was answered no |
 | 6 | interrupted | the run was stopped (a signal, or a broken pipe) and what it had is kept; see below |
 
 Exit 6 in detail:
 
 - **What stops a run.** SIGINT, SIGTERM or SIGHUP (a dropped ssh), or a broken stdout or stderr pipe (an ssh with no pty that dropped, named SIGPIPE). SIGHUP and the broken pipe stop a recording on the live screen (`--tui`) too.
-- **What is kept.** `toktape eval` keeps the items it finished (with `--parallel`, the ones in flight are cancelled and dropped), and a recording keeps the streams it had. Each is in a tape whose `warnings` say it is partial (`stopped after 37 tokens on 1 stream: interrupted by SIGTERM`).
+- **What is kept.** `toktape eval` keeps the items it finished (with `--parallel`, the ones in flight are cancelled and dropped), `toktape agent` its finished episodes, and a recording keeps the streams it had. Each is in a tape whose `warnings` say it is partial (`stopped after 37 tokens on 1 stream: interrupted by SIGTERM`).
 - **What is said.** One stderr line names the signal and the file. Under `-o json` stdout still holds one object, the run summary.
 - **A stop before anything was kept** writes no tape.
 - **`toktape chat`** stops the same way on SIGINT, SIGTERM, SIGHUP, or its stdout or stderr breaking. The session is saved with the turn in flight cut, one stderr line names the signal and the file, and the exit is 6.

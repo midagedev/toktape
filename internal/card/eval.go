@@ -355,6 +355,9 @@ func evalText(s *tape.RunSummary) string {
 	if e == nil {
 		e = &tape.EvalSummary{}
 	}
+	if isAgentRun(e) {
+		return agentText(s) // agent.go owns the agent suite's card
+	}
 	labelW := evalLabelW
 	for _, suite := range e.Suites {
 		labelW = max(labelW, Width(EvalSuiteLabel(suite)))

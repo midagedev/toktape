@@ -46,20 +46,20 @@ const (
 const usageText = `toktape — the black-box tape for local LLM serving
 
 Usage:
-  toktape [flags]                 record a run (the default verb)
-  toktape record [flags]          the same, spelled out
+  toktape [record] [flags]        record a run (the default verb)
   toktape chat [flags]            talk to the server, every answer timed and saved
   toktape decide [flags]          time a decision model (POST /v1/systemone)
+  toktape eval [flags]            score a model's answers: knowledge, code, tool calls
+  toktape agent [flags]           run a model through coding tasks and score it
+  toktape check [flags]           does the server keep the chat template's promises?
   toktape card <tape> [flags]     re-render a card from a run file
   toktape play <tape> [--speed N] [--grid CxR]  replay a run on the live screen
   toktape render [tape] [flags]   render a run as a GIF, mp4, asciicast or frames
-  toktape ls [--out DIR]          list recorded runs
-  toktape log [--out DIR]         the experiment ledger of every run
+  toktape ls | log [--out DIR]    list recorded runs | their experiment ledger
   toktape compare <a> <b>         diff two runs
   toktape publish <tape> [flags]  upload a run and print its link
   toktape share [flags]           publish the newest run, print a block to paste
-  toktape runs [flags]            list published runs on the service
-  toktape show <id|url> [flags]   read one published run
+  toktape runs | show <id|url>    list published runs | read one of them
   toktape reindex <id|url>... [flags]  rewrite published rows from their tapes
   toktape version                 print the version
   toktape help agents             the contract a script or coding agent needs
@@ -205,6 +205,8 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 		return runEmbed(ctx, c, rest)
 	case "eval":
 		return runEval(ctx, c, rest)
+	case "agent":
+		return runAgent(ctx, c, rest)
 	case "card":
 		return runCard(c, rest)
 	case "play":
@@ -238,7 +240,7 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 // verbs are the commands Run dispatches on. The root verb is "record", so
 // `toktape` and `toktape --url ...` both record.
 var verbs = map[string]bool{
-	"record": true, "chat": true, "decide": true, "embed": true, "eval": true, "card": true, "play": true, "render": true,
+	"record": true, "chat": true, "decide": true, "embed": true, "eval": true, "agent": true, "card": true, "play": true, "render": true,
 	"ls": true, "log": true, "compare": true, "publish": true, "runs": true, "show": true, "reindex": true, "profile": true, "share": true, "version": true,
 	"check": true,
 }

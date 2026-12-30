@@ -33,11 +33,12 @@ The contract
   for people. 6 (interrupted) is a run you stopped with SIGINT, SIGTERM or
   SIGHUP (a dropped ssh; a recording on --tui too), or one whose stdout or stderr pipe
   broke (an ssh with no pty that dropped; reported as SIGPIPE): an eval run
-  keeps the items it finished, a recording keeps the streams it had, each in a
-  tape whose warnings say it is partial ("stopped after 37 tokens on 1 stream:
-  interrupted by SIGTERM"), and one line on stderr names the signal, what was
-  kept and the file. The card carries the same fact as the run_interrupted
-  caveat. Under -o json stdout still holds exactly one object, the run summary.
+  keeps the items it finished, an agent run its finished episodes, a recording
+  the streams it had, each in a tape whose warnings say it is partial ("stopped
+  after 37 tokens on 1 stream: interrupted by SIGTERM"), and one line on stderr
+  names the signal, what was kept and the file. The card carries the same fact
+  as the run_interrupted caveat. Under -o json stdout still holds exactly one
+  object, the run summary.
   A stop before anything was kept writes no tape and says so. toktape chat
   stops the same way (SIGINT, SIGTERM, SIGHUP, or its stdout or stderr breaking):
   the session is saved with the turn in flight cut, one line names the signal
@@ -372,6 +373,9 @@ func usageFor(verb string) string {
 	}
 	if verb == "eval" {
 		return evalUsage
+	}
+	if verb == "agent" {
+		return agentUsage
 	}
 	return usageText
 }

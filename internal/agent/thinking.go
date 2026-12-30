@@ -57,18 +57,24 @@ func (t Thinking) apply(req *chatRequest) {
 // table does not know ranks above every name it does, in list order.
 var effortRank = map[string]int{"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
 
-// ParseLevels reads the levels a llama.cpp /props body lists:
-// chat_template_caps.reasoning_effort_levels, an array of names.
+// ParseLevels reads the levels a /props body lists: an array of names under
+// chat_template_caps.reasoning_effort_levels, or under a top-level
+// reasoning_effort_levels, the spelling `toktape eval` reads. A server that
+// has both is read by the first.
 func ParseLevels(props []byte) []string {
 	var p struct {
 		Caps struct {
 			Levels []string `json:"reasoning_effort_levels"`
 		} `json:"chat_template_caps"`
+		Levels []string `json:"reasoning_effort_levels"`
 	}
 	if json.Unmarshal(props, &p) != nil {
 		return nil
 	}
-	return p.Caps.Levels
+	if len(p.Caps.Levels) > 0 {
+		return p.Caps.Levels
+	}
+	return p.Levels
 }
 
 // HighestLevel is the highest of the listed levels by effortRank.
@@ -97,9 +103,6 @@ func ResolveThinking(ctx context.Context, client *http.Client, baseURL, value st
 	case tape.ThinkingOff:
 		return Thinking{Mode: tape.ThinkingOff}, nil
 	}
-	if client == nil {
-		client = http.DefaultClient
-	}
 	levels, err := fetchLevels(ctx, client, baseURL)
 	if err != nil {
 		return Thinking{}, fmt.Errorf("--thinking %s: cannot read the server's levels: %v", value, err)
@@ -119,8 +122,43 @@ func ResolveThinking(ctx context.Context, client *http.Client, baseURL, value st
 	return Thinking{}, fmt.Errorf("--thinking %s refused: the server lists the levels %s", value, strings.Join(levels, ", "))
 }
 
-// fetchLevels asks /props, which lives at the server's root, not under /v1.
+// checkOff reads /props' thinking_off before a run asks thinking off, by the
+// rule `toktape eval` has: "neither" and "low_effort" are refused, and a server
+// that does not say leaves a warning, because then the reasoning that came
+// back is the only evidence.
+func checkOff(ctx context.Context, client *http.Client, baseURL string) (warning string, err error) {
+	body, err := fetchProps(ctx, client, baseURL)
+	if err != nil {
+		return fmt.Sprintf("/props unreadable (%v): whether thinking can be turned off was not checked; the reasoning seen in the replies is the only evidence", err), nil
+	}
+	var p struct {
+		Off string `json:"thinking_off"`
+	}
+	_ = json.Unmarshal(body, &p) // a body that is no object says nothing, as an empty word does
+	switch p.Off {
+	case "":
+		return "the server's /props does not say whether its chat template can turn thinking off; the reasoning seen in the replies is the only evidence", nil
+	case "neither", "low_effort":
+		return "", fmt.Errorf("--thinking off refused: the server's /props says thinking_off is %q, so a request cannot turn thinking off here", p.Off)
+	}
+	return "", nil
+}
+
+// fetchLevels reads the reasoning levels /props lists.
 func fetchLevels(ctx context.Context, client *http.Client, baseURL string) ([]string, error) {
+	b, err := fetchProps(ctx, client, baseURL)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLevels(b), nil
+}
+
+// fetchProps asks /props, which lives at the server's root, not under /v1. A
+// nil client is the default one.
+func fetchProps(ctx context.Context, client *http.Client, baseURL string) ([]byte, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
 	u, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil {
 		return nil, err
@@ -142,7 +180,7 @@ func fetchLevels(ctx context.Context, client *http.Client, baseURL string) ([]st
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("/props answered HTTP %d", resp.StatusCode)
 	}
-	return ParseLevels(b), nil
+	return b, nil
 }
 
 // HasReasoning reports whether a turn carried reasoning: a reasoning field, or

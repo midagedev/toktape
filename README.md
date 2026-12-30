@@ -114,6 +114,12 @@ what would go up. Published runs are searchable at
 Asked for a run from your machine? `toktape share` publishes the newest one
 and prints a line to paste back into the issue.
 
+Speed says nothing about whether the model still works after a quantisation.
+`toktape agent` gives it small coding tasks and tools, runs what it writes in a
+sandbox with no network, and prints how many it solved with the interval that
+number carries; `toktape agent --table` compares runs task by task. See
+[Commands](docs/commands.md#coding-tasks).
+
 ## Docs
 
 - [How it measures, and how to read the card](docs/measurement.md) — what

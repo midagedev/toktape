@@ -110,7 +110,7 @@ func openContainer(ctx context.Context, cfg EnvConfig, m machine) (Env, error) {
 		return nil, fmt.Errorf("no docker or podman on the PATH")
 	}
 	if err := m.probe(ctx, bin, "image", "inspect", cfg.Image); err != nil {
-		return nil, fmt.Errorf("the container image %q is not here (%v): `docker pull %s`, or name another with --image", cfg.Image, err, DefaultImage)
+		return nil, fmt.Errorf("the container image %q is not here (%v): `docker pull %s`, or name another with --sandbox-image (agentsmoke: --image)", cfg.Image, err, DefaultImage)
 	}
 	c := &containerEnv{bin: bin, image: cfg.Image}
 	if m.euid == 0 {

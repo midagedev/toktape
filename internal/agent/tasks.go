@@ -264,20 +264,26 @@ func loadTasks(tfs fs.FS) ([]*Task, error) {
 
 // Select returns the tasks a --tasks value names: "" or "all", task ids, or
 // family names, or "upper" (rungs 2-4) or "floor" (rungs 0-1), comma separated.
+// A task two words name ("fix,fix-1") is taken once, at its first place.
 func Select(tasks []*Task, spec string) ([]*Task, error) {
 	if spec == "" || spec == "all" {
 		return tasks, nil
 	}
 	var out []*Task
+	taken := map[string]bool{}
 	for _, w := range strings.Split(spec, ",") {
 		w = strings.TrimSpace(w)
-		n := len(out)
+		named := false
 		for _, t := range tasks {
 			if t.ID == w || t.Family == w || (w == "upper" && t.Rung >= UpperRung) || (w == "floor" && t.Rung < UpperRung) {
-				out = append(out, t)
+				named = true
+				if !taken[t.ID] {
+					taken[t.ID] = true
+					out = append(out, t)
+				}
 			}
 		}
-		if len(out) == n {
+		if !named {
 			return nil, fmt.Errorf("--tasks %q names no task or family", w)
 		}
 	}
@@ -408,6 +414,29 @@ func SetSHA256() (string, error) {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// SelectionSHA256 identifies the tasks a run asks: SetSHA256 for the whole set,
+// and for a part of it a hash of that and the ids, so two tapes whose hashes
+// match were asked the same tasks, one of them stopped early or not.
+func SelectionSHA256(tasks []*Task) (string, error) {
+	set, err := SetSHA256()
+	if err != nil {
+		return "", err
+	}
+	all, err := Tasks()
+	if err != nil {
+		return "", err
+	}
+	ids := map[string]string{}
+	for _, t := range tasks {
+		ids[t.ID] = ""
+	}
+	if len(ids) == len(all) {
+		return set, nil
+	}
+	sum := sha256.Sum256([]byte("part of " + set + "\n" + strings.Join(sortedKeys(ids), "\n")))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func sortedKeys(m map[string]string) []string {
