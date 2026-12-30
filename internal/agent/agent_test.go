@@ -360,6 +360,34 @@ func TestServerErrorIsEnv(t *testing.T) {
 	}
 }
 
+func TestAFullContextIsTheModelsBudget(t *testing.T) {
+	inst := instance(t, "tool-io-1")
+	read := answer("", "tool_calls", call(ToolShell, map[string]string{"cmd": "ls"}))
+	refuse := func(status int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { http.Error(w, body, status) }
+	}
+	for name, body := range map[string]string{
+		"bloomery":  `{"error":{"code":400,"message":"the prompt has 77620 tokens and the context holds 65536"}}`,
+		"llama.cpp": `{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}`,
+		"vllm":      `{"message":"This model's maximum context length is 4096 tokens. However, you requested 5000"}`,
+	} {
+		rec := toolCfg(t, newFake(t, read, refuse(400, body))).RunEpisode(context.Background(), inst, 0, 0)
+		if rec.Outcome != tape.OutcomeBudget || rec.Error != "" || !strings.Contains(rec.Detail, "outgrew") {
+			t.Errorf("%s: outcome %q error %q detail %q", name, rec.Outcome, rec.Error, rec.Detail)
+		}
+		// Before the model has done anything it is the server that is too small.
+		rec = toolCfg(t, newFake(t, refuse(400, body))).RunEpisode(context.Background(), inst, 0, 0)
+		if rec.Outcome != tape.OutcomeEnv {
+			t.Errorf("%s, first request: outcome %q", name, rec.Outcome)
+		}
+	}
+	// Any other refusal stays the server's.
+	rec := toolCfg(t, newFake(t, read, refuse(400, "bad tool schema"))).RunEpisode(context.Background(), inst, 0, 0)
+	if rec.Outcome != tape.OutcomeEnv {
+		t.Errorf("another 400: outcome %q", rec.Outcome)
+	}
+}
+
 func TestTransientStatusIsRetried(t *testing.T) {
 	inst := instance(t, "tool-io-1")
 	rs := append([]func(http.ResponseWriter){func(w http.ResponseWriter) { http.Error(w, "busy", http.StatusServiceUnavailable) }}, steps(inst)...)

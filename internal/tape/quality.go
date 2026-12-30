@@ -184,7 +184,7 @@ type EvalRecord struct {
 const (
 	OutcomePass   = "pass"    // done was called and the checker passed
 	OutcomeFormat = "format"  // ended or stalled on a call the server or the loop could not read
-	OutcomeBudget = "budget"  // a turn, wall or token cap, or the same call three times running
+	OutcomeBudget = "budget"  // a turn, wall or token cap, a full context, or the same call three times running
 	OutcomeWrong  = "wrong"   // done was called and the checker failed
 	OutcomeNoDone = "no-done" // the model stopped calling tools without done
 	OutcomeEnv    = "env"     // the sandbox or the server failed; not in N

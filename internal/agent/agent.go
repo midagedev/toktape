@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -261,6 +262,15 @@ func isRetryCut(err error) bool {
 	return errors.As(err, &cut) && cut.retryCut
 }
 
+// contextFull matches a server's refusal of a prompt longer than its context:
+// bloomery ("the context holds"), llama.cpp (exceed_context_size_error), vLLM
+// and SGLang ("maximum context length", "the model's context length"), and
+// OpenAI's code (context_length_exceeded).
+var contextFull = regexp.MustCompile(`(?i)^HTTP 4(?:00|13): .*(?:the context holds|exceed_context_size|context_length_exceeded|exceeds the available context|maximum context length|model's context length)`)
+
+// isContextFull says whether err is that refusal.
+func isContextFull(err error) bool { return contextFull.MatchString(err.Error()) }
+
 // post sends one request, retrying the transient failures. A non-200 is an
 // error that names the status.
 //
@@ -340,6 +350,7 @@ func historyArguments(raw string) string {
 type state struct {
 	done    bool
 	capped  bool
+	ctxFull bool // capped by the server's context, which the conversation outgrew
 	envErr  string
 	lastSig string
 	streak  int
@@ -434,6 +445,11 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 				st.envErr = interruptedPrefix + ctx.Err().Error()
 			case requestEnded && isRequestCut(err) && !isRetryCut(err):
 				st.capped = true // the wall cap or the request's own limit, in the middle of a request
+			case turn > 0 && isContextFull(err):
+				// The first request fitted, so what filled the context is what
+				// the model asked to read and wrote since. A first request that
+				// does not fit is a server too small for the suite: env.
+				st.capped, st.ctxFull = true, true
 			default:
 				st.envErr = "request: " + err.Error()
 			}
@@ -516,6 +532,9 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 	rec.Scores[""] = rec.Outcome == tape.OutcomePass
 	if rec.Outcome != tape.OutcomePass && f.Env == "" {
 		rec.Detail = v.Detail
+		if st.ctxFull {
+			rec.Detail = strings.TrimSpace("the conversation outgrew the server's context. " + v.Detail)
+		}
 	}
 	rec.Metrics = map[string]float64{"checker_pass": b2f(v.Pass), "done_called": b2f(st.done)}
 	rec.ReasoningTokens, rec.ReasoningKnown = reasoningTokens, reasoningKnown

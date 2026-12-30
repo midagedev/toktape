@@ -145,7 +145,7 @@ code 4; it never runs bare.
 **The score** is the solved episodes over the ones that ran to an end, with the
 Wilson 95 % interval. An episode is one attempt at one task. It counts as solved
 only when the checker passed and the model called `done`; running into a turn,
-wall or token cap counts as not solved. An episode the server or the sandbox
+wall or token cap, or filling the server's context, counts as not solved. An episode the server or the sandbox
 failed is counted apart as `env` and is in no n. With `--trials` above 1 the
 interval is over the first trials alone, because the trials of one task are not
 independent; requests are at temperature 0, where a server may answer every trial
