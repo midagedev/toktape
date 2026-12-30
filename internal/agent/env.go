@@ -95,10 +95,12 @@ func (hostEnv) Run(ctx context.Context, s RunSpec) (Result, error) {
 	return runBounded(ctx, cmd, s.Timeout, nil)
 }
 
-// scriptEnv is the environment of a script that runs on the host's paths.
+// scriptEnv is the environment of a script that runs on the host's paths. home
+// is the run's own directory, removed after it: temporary files go there too, so
+// a checker leaves none on the machine.
 func scriptEnv(s RunSpec, work, check, home string) []string {
 	env := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1",
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home, "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1",
 		"WORK_DIR=" + work, "CHECK_DIR=" + check,
 	}
 	return append(env, s.Env...)

@@ -102,6 +102,14 @@ release:
   # reasonable record and a poor introduction, so the header says what a reader
   # has to know before reading it. Rewrite it per release; it is not a template.
   header: |
+    **0.9.1 fixes one defect of 0.9.0.** In the Linux sandbox without a
+    container, the checkers of `toktape agent` left their temporary
+    directories in `/tmp`. They now go with the run. Directories
+    0.9.0 left there (`work-*`, `store-*`, `case-*`, `sc-*`, `cwd-*`) are
+    not in use after a run and can be deleted.
+
+    The rest is what 0.9.0 brought.
+
     **toktape now measures answers, not only speed.** Three new commands
     work with any server that speaks `/v1/chat/completions`, and each
     run is kept in a tape.

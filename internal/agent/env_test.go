@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func noTool(string) (string, error) { return "", errors.New("not found") }
@@ -86,5 +88,25 @@ func TestEpisodeDirsAreTraversable(t *testing.T) {
 		if fi.Mode().Perm()&want != want && fi.IsDir() || !fi.IsDir() && fi.Mode().Perm()&0o004 == 0 {
 			t.Errorf("%s is %v: not reachable by another user", p, fi.Mode())
 		}
+	}
+}
+
+// A script's temporary files go with the run's own directory: a suite of
+// thousands of checks once left one directory in the system's for each copy.
+func TestAScriptsTemporaryFilesGoWithItsRun(t *testing.T) {
+	res, err := UnsandboxedEnv().Run(context.Background(), RunSpec{
+		Work: t.TempDir(), Check: t.TempDir(), Timeout: 30 * time.Second,
+		Script: `python3 -c 'import os, tempfile; d = tempfile.mkdtemp(); print(d, os.path.isdir(d))'`,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("exit %d, %v: %s", res.ExitCode, err, res.Output)
+	}
+	dir, ok := strings.CutSuffix(strings.TrimSpace(res.Output), " True")
+	if !ok || !filepath.IsAbs(dir) {
+		t.Fatalf("the script made no directory: %q", res.Output)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("%s is still there after the run (%v)", dir, err)
+		os.RemoveAll(dir)
 	}
 }
