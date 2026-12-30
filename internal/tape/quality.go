@@ -131,7 +131,11 @@ type EvalRecord struct {
 	Scores map[string]bool `json:"scores"`
 	// Detail says why the item failed (a test's error line, the expected
 	// answer), for a reader auditing the score.
-	Detail           string        `json:"detail,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// FailCode is why the item failed as one of its suite's fixed codes, for a
+	// suite that has them (tools: "no_call", "wrong_args", ...); "" on an item
+	// that is right and on every other suite.
+	FailCode         string        `json:"fail_code,omitempty"`
 	PromptTokens     int           `json:"prompt_tokens,omitempty"`
 	CompletionTokens int           `json:"completion_tokens,omitempty"`
 	SentAt           time.Duration `json:"sent_at"`
@@ -157,8 +161,8 @@ type EvalRecord struct {
 	FirstAnswer time.Duration `json:"first_answer,omitempty"`
 
 	// Family groups a suite's items ("tool-io", "fix", "build" of the agent
-	// suite; "stay", "follow", "facts", "clean" of kogen); "" when the suite
-	// has none.
+	// suite; "stay", "follow", "facts", "clean" of kogen; "args", "pick",
+	// "two", "none", "escape", "result" of tools); "" when the suite has none.
 	Family string `json:"family,omitempty"`
 	// Trial counts an item's repeats from 0. A suite that sends an item once
 	// leaves it 0.

@@ -71,6 +71,33 @@ type Sandbox interface {
 	Run(ctx context.Context, program string, timeout time.Duration) (RunResult, error)
 }
 
+// serialSandbox runs one program at a time, however many items are in flight.
+// Two programs would not collide in a sandbox's own names (each run has its own
+// container or temp directory and its own process group), but they would share
+// the machine: a test's wall limit would then depend on how many others run
+// beside it, and in a namespace sandbox the programs also share a user, who can
+// signal every one of them. So a verdict never depends on --parallel.
+type serialSandbox struct {
+	Sandbox
+	turn chan struct{}
+}
+
+func oneProgramAtATime(sb Sandbox) Sandbox {
+	return &serialSandbox{Sandbox: sb, turn: make(chan struct{}, 1)}
+}
+
+func (s *serialSandbox) Run(ctx context.Context, program string, timeout time.Duration) (RunResult, error) {
+	select {
+	case s.turn <- struct{}{}:
+		defer func() { <-s.turn }()
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		return RunResult{}, ctx.Err()
+	}
+	return s.Sandbox.Run(ctx, program, timeout)
+}
+
 // SandboxConfig is what --sandbox, --sandbox-image and --python say.
 type SandboxConfig struct {
 	Mode   string // "auto" (default), "container" or "userns"

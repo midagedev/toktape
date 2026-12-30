@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -20,18 +22,21 @@ import (
 // OpenAI-compatible server at temperature 0 in the model's default mode (the
 // run says which thinking mode it asked), scored by deterministic rules, and
 // recorded on an eval tape. Two tapes of the same
-// suites from two engines compare item by item with `--paired`.
+// suites from two engines compare item by item with `--paired`, and several
+// against one baseline with `--table`.
 
 const evalUsage = `toktape eval — ask a model fixed task suites, score the answers, keep the tape
 
 Usage:
   toktape eval [flags]
   toktape eval --paired A.toktape B.toktape
+  toktape eval --table BASE.toktape B.toktape [C.toktape ...]
 
-  Sends each item of the suites, one at a time, to /v1/chat/completions at
-  temperature 0 and seed 0, and scores the reply by a fixed rule: the answer
-  letter for KMMLU and MMLU-Pro, the model's code run against HumanEval's base
-  tests and HumanEval+'s plus tests, the four Korean rule scorers for kogen.
+  Sends each item of the suites, one at a time (--parallel sends several at
+  once), to /v1/chat/completions at temperature 0 and seed 0, and scores the
+  reply by a fixed rule: the answer letter for KMMLU and MMLU-Pro, the model's
+  code run against HumanEval's base tests and HumanEval+'s plus tests, the
+  four Korean rule scorers for kogen, and for tools the calls the model made.
   By default no thinking switch is sent, so the run measures the model as the
   server serves it; only the answer is scored, and the reasoning is counted
   (what came back is on the card, never what was only asked). The card prints
@@ -56,11 +61,36 @@ Usage:
   too, unless --allow-cap-bound, which pairs every suite at the common budget
   instead of by the headline.
 
-  SIGINT or SIGTERM stops the run: no new request goes out, the request in
-  flight is cancelled, and the tape is written with the items finished, its
+  --table compares two tapes or more with the first of them, the baseline: a
+  row per suite and tape with its n, score and Wilson 95 % interval, the
+  difference to the baseline in points, the items only the baseline got right
+  and only this tape got right, McNemar's exact p, and the median output
+  tokens per item. It refuses what --paired refuses. Its use is several files
+  of one model: run each with the same flags, then put the tapes side by side.
+
+  SIGINT or SIGTERM stops the run: no new request goes out, the requests in
+  flight are cancelled, and the tape is written with the items finished, its
   warnings reading "stopped after N of M items: interrupted by SIGTERM". One
   line names the signal, the items and the file, and the exit code is 6
   (interrupted). A second signal exits at once and writes nothing.
+
+  The tools suite offers tools and scores the calls that come back. Its 60
+  items are made by toktape itself, 20 of them in Korean, ten a family:
+    args    one tool, one call with typed arguments
+    pick    several similar tools, one of which fits
+    two     two independent calls in one turn
+    none    a request to answer in text, with no call
+    escape  argument text that is hard to escape
+    result  a tool result is given, and the next call uses it
+  An item is right when the calls are the expected ones: the tool, how many,
+  and every argument equal (numbers by value, so 5.0 is 5; no other
+  tolerance). In none the text itself is not judged. No tool runs. The request
+  leaves tool_choice and parallel_tool_calls out, so a server that allows one
+  call a turn by default fails the family two. A wrong item has one code, and
+  the card counts them by family: no_call (a needed call is missing),
+  wrong_tool, bad_json, wrong_args, extra_call, called_when_not_needed,
+  empty_reply (in none, no text either) and cut (the token cap or the wall
+  limit ended the reply).
 
   The code suite runs model-written code. It runs in a container (docker or
   podman; the image needs python3 and numpy, see --sandbox-image) with no
@@ -70,9 +100,9 @@ Usage:
 Flags:
   --url URL             server to attach to (default: discover)
   --model NAME          "model" to send (default: the model the server reports)
-  --suites LIST         kmmlu,mmlupro,humaneval (default: those three) and kogen,
-                        the Korean generation suite (asked for by name);
-                        --suite is the same flag
+  --suites LIST         kmmlu,mmlupro,humaneval (default: those three), and by
+                        name only kogen, the Korean generation suite, and
+                        tools, the tool-call suite; --suite is the same flag
   --thinking MODE       default (the default): send no thinking switch.
                         off: send reasoning_effort "none" and
                         chat_template_kwargs.enable_thinking false.
@@ -93,6 +123,14 @@ Flags:
   --budget D            the run's wall limit (default none): no item starts
                         after it, and the items left are named per suite; an
                         item in flight finishes, within --request-timeout
+  --parallel N          up to N items of a suite in flight at once (default 1).
+                        The tape keeps the item order, and N is on the card
+                        when it is above 1: a server that batches streams may
+                        answer differently than one stream at a time, so
+                        compare tapes made with the same N. Five items in a
+                        row without an answer stop the run, counted in the
+                        order they finish. The code suite still runs its
+                        programs one at a time
   --limit N             the first N items of each suite, a mixed subset
                         (default 0 = every item)
   --data-dir DIR        read prepared kmmlu.jsonl, mmlupro.jsonl and
@@ -114,9 +152,13 @@ Flags:
   --python PATH         interpreter for the namespace sandboxes (default
                         python3; it needs numpy)
   --paired              compare two eval tapes given as arguments
-  --allow-cap-bound     with --paired, compare a pair that has a cap-bound row
-                        at the common budget (the smaller of the two caps)
-                        instead of refusing it
+  --table               compare two or more eval tapes given as arguments
+                        with the first, the baseline
+  --allow-cap-bound     with --paired or --table, compare tapes that have a
+                        cap-bound row at the common budget (the smallest of
+                        the caps) instead of refusing them
+  -o FORMAT             with --table: json, or md (the same as --markdown)
+  --markdown            with --table: the table to paste, not the terminal's
   --out DIR             where the tape is written (default ~/.toktape/runs)
   --tag TEXT, --note TEXT  label the run
   --host-label TEXT     store TEXT as the hostname
@@ -151,7 +193,11 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	sandboxImage := fs.String("sandbox-image", eval.DefaultSandboxImage, "container image with python3 and numpy")
 	python := fs.String("python", "python3", "interpreter for the namespace sandboxes")
 	paired := fs.Bool("paired", false, "compare two eval tapes")
-	allowCapBound := fs.Bool("allow-cap-bound", false, "with --paired, compare cap-bound rows at the common budget")
+	tabled := fs.Bool("table", false, "compare eval tapes with the first of them")
+	markdown := fs.Bool("markdown", false, "with --table, print a table to paste")
+	output := declareOutputFlag(fs)
+	allowCapBound := fs.Bool("allow-cap-bound", false, "with --paired or --table, compare cap-bound rows at the common budget")
+	parallel := fs.Int("parallel", 1, "items of a suite in flight at once")
 	outDir := fs.String("out", defaultRunsDir(), "where the tape is written")
 	tag := fs.String("tag", "", "label the run")
 	note := fs.String("note", "", "label the run")
@@ -160,14 +206,33 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	if err != nil {
 		return c.badFlags("eval", evalUsage, fs, args, err)
 	}
+	if *tabled {
+		if *paired {
+			return c.usagef("toktape eval: --paired and --table are two comparisons; pass one")
+		}
+		format, refused := outputFor("eval", *output)
+		if refused != nil {
+			return c.fail(*refused)
+		}
+		if *markdown {
+			if format == outputJSON {
+				return c.usagef("toktape eval --table: --markdown and -o json are two formats; pass one")
+			}
+			format = outputMD
+		}
+		return runEvalTable(c, extra, eval.PairedOptions{AllowCapBound: *allowCapBound}, format)
+	}
+	if *markdown || *output != "" {
+		return c.usagef("toktape eval: --markdown and -o are for --table; a run's tape prints as JSON or markdown with toktape card <tape> -o json|md")
+	}
 	if *paired {
 		return runEvalPaired(c, extra, *allowCapBound)
 	}
 	if *allowCapBound {
-		return c.usagef("toktape eval: --allow-cap-bound is for --paired: it compares two tapes at their common budget")
+		return c.usagef("toktape eval: --allow-cap-bound is for --paired and --table: it compares tapes at their common budget")
 	}
 	if len(extra) > 0 {
-		return c.usagef("toktape eval: unexpected argument %q (two tapes are compared with --paired)", extra[0])
+		return c.usagef("toktape eval: unexpected argument %q (two tapes are compared with --paired, more with --table)", extra[0])
 	}
 	list := *suiteList
 	if flagSet(fs, "suites") {
@@ -199,6 +264,8 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		return c.usagef("toktape eval: --suite names no suite")
 	case *limit < 0:
 		return c.usagef("toktape eval: --limit %d: use 0 for every item, or a number of items", *limit)
+	case *parallel < 1:
+		return c.usagef("toktape eval: --parallel %d: use 1 for one item at a time, or the number of items in flight", *parallel)
 	case *budget < 0:
 		return c.usagef("toktape eval: --budget %s: use a positive duration, or 0 for none", *budget)
 	case *requestTimeout <= 0 || *testTimeout <= 0:
@@ -224,6 +291,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		Thinking:      *thinking,
 		MaxTokens:     capTokens,
 		Budget:        *budget,
+		Parallel:      *parallel,
 
 		RequestTimeout: *requestTimeout,
 		TestTimeout:    *testTimeout,
@@ -314,39 +382,151 @@ func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 	}
 }
 
+// readEvalTapes reads the eval tapes a comparison was given. ok is false when
+// one could not be used, and code is the exit code of the refusal printed.
+func readEvalTapes(c *cli, flag string, files []string) (tapes []*tape.Tape, code int, ok bool) {
+	for _, f := range files {
+		tp, err := tape.Read(f)
+		if err != nil {
+			return nil, c.usagef("toktape: %v", err), false
+		}
+		if !tp.Summary.IsEval() {
+			return nil, c.usagef("toktape eval %s: %s is not an eval tape", flag, f), false
+		}
+		tapes = append(tapes, tp)
+	}
+	return tapes, exitOK, true
+}
+
+// evalCompareFailure is the exit of a comparison that was refused.
+func evalCompareFailure(c *cli, flag string, err error) int {
+	var bound *eval.CapBoundError
+	if errors.As(err, &bound) {
+		what := "pairs the two tapes"
+		if flag == "--table" {
+			what = "compares the tapes"
+		}
+		return c.fail(failure{code: exitUsage, msg: "toktape eval " + flag + ": " + err.Error(),
+			hint: "--allow-cap-bound " + what + " at their common budget; a rerun with a larger --max-tokens compares the scores themselves"})
+	}
+	return c.usagef("toktape eval %s: %v", flag, err)
+}
+
 // runEvalPaired prints McNemar's exact test per suite for two eval tapes.
 func runEvalPaired(c *cli, files []string, allowCapBound bool) int {
 	if len(files) != 2 {
 		return c.usagef("toktape eval --paired: expected two eval tape files, got %d", len(files))
 	}
-	var tapes [2]*tape.Tape
-	for i, f := range files {
-		tp, err := tape.Read(f)
-		if err != nil {
-			return c.usagef("toktape: %v", err)
-		}
-		if !tp.Summary.IsEval() {
-			return c.usagef("toktape eval --paired: %s is not an eval tape", f)
-		}
-		tapes[i] = tp
+	tapes, code, ok := readEvalTapes(c, "--paired", files)
+	if !ok {
+		return code
 	}
 	rows, err := eval.PairedWith(tapes[0], tapes[1], eval.PairedOptions{AllowCapBound: allowCapBound})
 	if err != nil {
-		var bound *eval.CapBoundError
-		if errors.As(err, &bound) {
-			return c.fail(failure{code: exitUsage, msg: "toktape eval --paired: " + err.Error(),
-				hint: "--allow-cap-bound pairs the two tapes at their common budget; a rerun with a larger --max-tokens compares the scores themselves"})
-		}
-		return c.usagef("toktape eval --paired: %v", err)
+		return evalCompareFailure(c, "--paired", err)
 	}
-	label := func(tp *tape.Tape) string {
-		if tp.Summary.Tag != "" {
-			return tp.Summary.Tag
+	labels := make([]string, len(tapes))
+	for i, tp := range tapes {
+		if labels[i] = tp.Summary.Tag; labels[i] == "" {
+			labels[i] = tp.Summary.ID
 		}
-		return tp.Summary.ID
 	}
-	fmt.Fprintln(c.stdout, eval.PairedTable(label(tapes[0]), label(tapes[1]), rows))
+	fmt.Fprintln(c.stdout, eval.PairedTable(labels[0], labels[1], rows))
+	if n := eval.ParallelNote(labels, tapes); n != "" {
+		fmt.Fprintf(c.stdout, "\n%s\n", n)
+	}
 	return exitOK
+}
+
+// runEvalTable prints several eval tapes against the first of them.
+func runEvalTable(c *cli, files []string, opts eval.PairedOptions, format outputFormat) int {
+	if len(files) < 2 {
+		return c.usagef("toktape eval --table: expected the baseline's tape and one or more to compare with it, got %d", len(files))
+	}
+	tapes, code, ok := readEvalTapes(c, "--table", files)
+	if !ok {
+		return code
+	}
+	t, err := eval.Table(tapes, evalTableLabels(tapes), opts)
+	if err != nil {
+		return evalCompareFailure(c, "--table", err)
+	}
+	switch format {
+	case outputJSON:
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(t); err != nil {
+			return c.usagef("toktape eval --table: %v", err)
+		}
+		fmt.Fprint(c.stdout, b.String())
+	case outputMD:
+		fmt.Fprint(c.stdout, t.Markdown())
+	default:
+		fmt.Fprint(c.stdout, evalTableText(t))
+	}
+	return exitOK
+}
+
+// evalTableLabels names each tape by the model file and quant its card names.
+// Tapes that would share a name carry their tag too, or their run id when they
+// have no tag or share that as well.
+func evalTableLabels(tapes []*tape.Tape) []string {
+	labels := make([]string, len(tapes))
+	for i, tp := range tapes {
+		labels[i] = orUnknown(card.ModelNameQuant(tp.Summary.Model))
+	}
+	for _, more := range []func(*tape.Tape) string{
+		func(tp *tape.Tape) string { return tp.Summary.Tag },
+		func(tp *tape.Tape) string { return tp.Summary.ID },
+	} {
+		count := map[string]int{}
+		for _, l := range labels {
+			count[l]++
+		}
+		for i, tp := range tapes {
+			if m := more(tp); count[labels[i]] > 1 && m != "" {
+				labels[i] += " (" + m + ")"
+			}
+		}
+	}
+	return labels
+}
+
+// evalTableText is the table for the terminal: a suite's name on its first row,
+// the notes under the rows.
+func evalTableText(t *eval.EvalTable) string {
+	header := make([]string, len(eval.TableHeader))
+	for i, h := range eval.TableHeader {
+		header[i] = strings.ToUpper(h)
+	}
+	right := map[int]bool{}
+	for i := 2; i < len(header); i++ {
+		right[i] = true
+	}
+	var rows [][]string
+	last := ""
+	for _, r := range t.Rows {
+		cells := r.Cells()
+		if cells[0] == last {
+			cells[0] = ""
+		} else {
+			last = cells[0]
+		}
+		if r.Baseline {
+			cells[1] += " (baseline)"
+		}
+		rows = append(rows, cells)
+	}
+	out := t.Head() + "\n\n" + table(header, rows, right)
+	for i, n := range t.Notes {
+		if i == 0 {
+			out += "\n"
+		}
+		out += n + "\n"
+	}
+	return out
 }
 
 // parseMaxTokens reads --max-tokens: "auto" is 0 (the run fits the cap to the

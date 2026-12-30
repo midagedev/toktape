@@ -98,19 +98,19 @@ type PairedOptions struct {
 // CapBoundRow is one headline row a comparison refused: which tape, which
 // suite, and the verdict that made it cap-bound.
 type CapBoundRow struct {
-	Tape  string // "first" or "second"
+	Tape  string // "first" or "second" of a pair, a table's label for the tape
 	Suite string
 	Bound budget.Bound
 }
 
-// CapBoundError is a pair with a cap-bound row (2026-12-07). The headline of
-// a cap-bound row ranks how long a model thinks against a cap, so two of
-// them, or one of them against a row that is not, are not a comparison of
-// how well the models answer.
+// CapBoundError is a comparison with a cap-bound row (2026-12-07). The
+// headline of a cap-bound row ranks how long a model thinks against a cap, so
+// two of them, or one of them against a row that is not, are not a comparison
+// of how well the models answer.
 type CapBoundError struct {
 	Rows []CapBoundRow
-	// Common is the budget the pair can be compared at, the smaller of the
-	// two caps; 0 when a tape recorded none.
+	// Common is the budget the tapes can be compared at, the smallest of
+	// their caps; 0 when a tape recorded none.
 	Common int
 }
 
@@ -127,14 +127,20 @@ func (e *CapBoundError) Error() string {
 	return msg + "; rerun with a larger --max-tokens"
 }
 
-// commonBudget is the largest budget both tapes can speak for: the smaller of
-// their caps. 0 when either recorded none.
-func commonBudget(a, b *tape.Tape) int {
-	ca, cb := TapeCap(a), TapeCap(b)
-	if ca <= 0 || cb <= 0 {
-		return 0
+// commonBudget is the largest budget every tape can speak for: the smallest of
+// their caps. 0 when one recorded none.
+func commonBudget(tapes ...*tape.Tape) int {
+	common := 0
+	for i, tp := range tapes {
+		c := TapeCap(tp)
+		if c <= 0 {
+			return 0
+		}
+		if i == 0 || c < common {
+			common = c
+		}
 	}
-	return min(ca, cb)
+	return common
 }
 
 // headlineRow is the summary row a suite's score is read from: the plus tests
@@ -212,6 +218,21 @@ func PairedWith(a, b *tape.Tape, opts PairedOptions) ([]PairedRow, error) {
 			return nil, fmt.Errorf("the %s tape is not an eval tape (mode %q)", []string{"first", "second"}[i], tp.Summary.Mode)
 		}
 	}
+	shared, err := sharedSuites(a, b)
+	if err != nil {
+		return nil, err
+	}
+	common, err := budgetOf(opts, capBoundRows(shared, []string{"first", "second"}, a, b), a, b)
+	if err != nil {
+		return nil, err
+	}
+	return pairRows(a, b, shared, common)
+}
+
+// sharedSuites is the suites two eval tapes can be compared on, in AllSuites'
+// order: the ones both hold. It refuses two thinking modes, and a suite whose
+// items differ.
+func sharedSuites(a, b *tape.Tape) ([]string, error) {
 	if ta, tb := ThinkingModeOf(ThinkingLabel(a.Summary.Eval)), ThinkingModeOf(ThinkingLabel(b.Summary.Eval)); ta != tb {
 		return nil, &PairedThinkingError{A: ThinkingLabel(a.Summary.Eval), B: ThinkingLabel(b.Summary.Eval)}
 	}
@@ -226,37 +247,51 @@ func PairedWith(a, b *tape.Tape, opts PairedOptions) ([]PairedRow, error) {
 		}
 		shared = append(shared, suite)
 	}
-	var bound []CapBoundRow
-	for _, suite := range shared {
-		for i, tp := range []*tape.Tape{a, b} {
+	return shared, nil
+}
+
+// capBoundRows is the cap-bound headline rows of the tapes among the suites,
+// suite by suite; names is what the refusal calls each tape.
+func capBoundRows(suites, names []string, tapes ...*tape.Tape) []CapBoundRow {
+	var out []CapBoundRow
+	for _, suite := range suites {
+		for i, tp := range tapes {
 			row, ok := headlineRow(tp, suite)
 			if !ok {
 				continue
 			}
 			if bd := budget.OfRow(row, tp.Summary.Eval); bd.Is() {
-				bound = append(bound, CapBoundRow{Tape: []string{"first", "second"}[i], Suite: suite, Bound: bd})
+				out = append(out, CapBoundRow{Tape: names[i], Suite: suite, Bound: bd})
 			}
 		}
 	}
-	common := 0
-	if len(bound) > 0 {
-		if !opts.AllowCapBound {
-			return nil, &CapBoundError{Rows: bound, Common: commonBudget(a, b)}
-		}
-		if common = commonBudget(a, b); common == 0 {
-			return nil, fmt.Errorf("--allow-cap-bound pairs at the common budget of the two caps, and a tape recorded no cap")
-		}
+	return out
+}
+
+// budgetOf is the budget the tapes are compared at: 0, the headline, when no
+// row is cap-bound; with one, the common budget when the options allow it and a
+// CapBoundError when they do not.
+func budgetOf(opts PairedOptions, bound []CapBoundRow, tapes ...*tape.Tape) (int, error) {
+	if len(bound) == 0 {
+		return 0, nil
 	}
+	common := commonBudget(tapes...)
+	if !opts.AllowCapBound {
+		return 0, &CapBoundError{Rows: bound, Common: common}
+	}
+	if common == 0 {
+		return 0, fmt.Errorf("--allow-cap-bound pairs at the common budget of the two caps, and a tape recorded no cap")
+	}
+	return common, nil
+}
+
+// pairRows is the row of every shared suite, at the budget (0 is the headline).
+func pairRows(a, b *tape.Tape, shared []string, common int) ([]PairedRow, error) {
 	var rows []PairedRow
 	for _, suite := range shared {
-		va, vb := verdicts(a, suite), verdicts(b, suite)
-		left := 0
-		if common > 0 {
-			var ua, ub map[string]bool
-			va, ua = budgetVerdicts(a, suite, common)
-			vb, ub = budgetVerdicts(b, suite, common)
-			left = leaveOut(va, vb, ua, ub)
-		}
+		va, ua := verdictsAt(a, suite, common)
+		vb, ub := verdictsAt(b, suite, common)
+		left := leaveOut(va, vb, ua, ub)
 		if r, ok := PairedRowOf(suite, va, vb); ok {
 			r.Budget, r.Unplaced = common, left
 			rows = append(rows, r)
@@ -266,6 +301,15 @@ func PairedWith(a, b *tape.Tape, opts PairedOptions) ([]PairedRow, error) {
 		return nil, fmt.Errorf("the two tapes share no suite with answered items")
 	}
 	return rows, nil
+}
+
+// verdictsAt is a suite's verdicts at a budget, or at the headline (budget 0),
+// where every item is placed.
+func verdictsAt(tp *tape.Tape, suite string, common int) (out, unplaced map[string]bool) {
+	if common > 0 {
+		return budgetVerdicts(tp, suite, common)
+	}
+	return verdicts(tp, suite), nil
 }
 
 // PairedTable is summary.py's paired table.

@@ -75,6 +75,9 @@ var verbOutputs = map[string][]outputFormat{
 	"runs":    {outputJSON, outputJSONL},
 	"show":    {outputJSON},
 	"reindex": {},
+	// eval takes a format for its --table only: a run's own output is its
+	// card, which `card <tape> -o` re-prints in every format.
+	"eval": {outputJSON, outputMD},
 }
 
 // outputRefusals is why a format another verb takes is not one this verb

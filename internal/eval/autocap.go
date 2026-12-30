@@ -141,7 +141,8 @@ func (e *ContextTooSmallError) Error() string {
 		e.Ctx, e.Prompt, how, room, tape.MinCutTokens)
 }
 
-// Prompts are the messages the suite's items are sent as.
+// Prompts are the messages the suite's items are sent as, the tools an item
+// offers with them.
 func (d *Dataset) Prompts() []string {
 	var out []string
 	switch d.Suite {
@@ -152,6 +153,10 @@ func (d *Dataset) Prompts() []string {
 	case SuiteKogen:
 		for _, it := range d.KG {
 			out = append(out, it.Prompt)
+		}
+	case SuiteTools:
+		for _, it := range d.TC {
+			out = append(out, toolsText(it))
 		}
 	case SuiteMMLUPro:
 		for _, it := range d.MC {

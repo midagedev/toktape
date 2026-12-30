@@ -27,7 +27,7 @@ const kogenHealth = "health"
 // EvalSuiteLabel is the name a suite row wears: HumanEval's two test sets are
 // "humaneval" (the base tests) and "humaneval+" (the plus tests); kogen's
 // rows are "kogen" (every item), "kogen/<family>" and "kogen:<scorer>" (a
-// verdict every reply gets).
+// verdict every reply gets); tools' are "tools" and "tools/<family>".
 func EvalSuiteLabel(s tape.EvalSuiteSummary) string {
 	switch {
 	case s.Suite == "humaneval" && s.Variant == "plus":
@@ -36,6 +36,8 @@ func EvalSuiteLabel(s tape.EvalSuiteSummary) string {
 		return "kogen/" + s.Family
 	case s.Suite == "kogen" && s.Variant != "":
 		return "kogen:" + s.Variant
+	case s.Suite == "tools" && s.Family != "":
+		return "tools/" + s.Family
 	}
 	return s.Suite
 }
@@ -136,7 +138,7 @@ func rowThinking(e *tape.EvalSummary) string {
 func evalAsked(e *tape.EvalSummary) int {
 	n := 0
 	for _, s := range e.Suites {
-		if s.Suite == "kogen" && (s.Family != "" || s.Variant != "") {
+		if s.Suite == "kogen" && (s.Family != "" || s.Variant != "") || s.Suite == "tools" && s.Family != "" {
 			continue
 		}
 		if s.Variant == "plus" {
@@ -374,6 +376,7 @@ func evalText(s *tape.RunSummary) string {
 		figures = append(figures, "no suite "+unknown)
 	}
 	figures = append(figures, kogenLines(e)...)
+	figures = append(figures, toolsLines(e)...)
 	sections := [][]string{
 		{headerLine(s)},
 		identitySection(s),
@@ -382,7 +385,7 @@ func evalText(s *tape.RunSummary) string {
 	if curve := EvalBudget(e); len(curve) > 0 {
 		sections = append(sections, curve)
 	}
-	tail := evalNotes(e)
+	tail := append(evalNotes(e), evalParallel(s)...)
 	for _, b := range EvalCapBound(e) {
 		tail = append(tail, wrapMarked("* ", b)...)
 	}

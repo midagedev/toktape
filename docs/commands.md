@@ -12,6 +12,7 @@
 | `ls` | list recorded runs | `toktape ls` |
 | `log` | the experiment ledger of every run | `toktape log --sort decode` |
 | `compare` | diff two runs, metrics and flags | `toktape compare a.toktape b.toktape` |
+| `eval` | ask a model fixed task suites and score the answers; compare the tapes | `toktape eval --suites kmmlu,tools --parallel 4` |
 | `publish` | upload a run and print its link | `toktape publish <tape>` |
 | `profile` | name the author every publish carries | `toktape profile --name NAME --link URL --avatar FILE --bio TEXT` |
 | `runs` | list what is published, filtered and ordered like the site | `toktape runs --gpu rtx-3090 --sort decode` |
@@ -63,6 +64,50 @@ toktape log --rebuild                    # regenerate from the tapes
 toktape log -o sql | sqlite3 runs.db
 duckdb -c "select tag, decode_tok_s from read_csv('~/.toktape/runs/runs.tsv')"
 ```
+
+`toktape eval` asks what a model answers, not how fast. It sends the items of
+fixed suites to an OpenAI-compatible server at temperature 0, scores each reply
+by a rule, and writes an eval tape; `toktape eval --help` has every flag, and
+[what an eval score is a score of](measurement.md#what-an-eval-score-is-a-score-of)
+says how to read the card. `--parallel N` keeps up to N items in flight. The
+tape holds the items in their own order and records N, because a server that
+batches streams may answer differently than one stream at a time. To compare
+several files of one model, serve them one after another, run each with the
+same flags, and put the tapes in one table with the baseline first:
+
+```sh
+toktape eval --suites kmmlu,mmlupro,tools --parallel 4 --tag q8 --out q8   # once per file
+toktape eval --table q8/*.toktape q4/*.toktape q3/*.toktape                # q8 is the baseline
+toktape eval --table q8/*.toktape q4/*.toktape --markdown                  # to paste; -o json for a script
+```
+
+A row holds the tape's n, score and Wilson 95 % interval, the difference to the
+baseline in points, the items only one of the two got right, McNemar's exact p
+over the items both answered, and the median output tokens per item. Tapes of
+different items or thinking modes are refused, and so is a cap-bound row unless
+`--allow-cap-bound`. `--paired A B` is the same test for two tapes with the full
+split.
+
+The `tools` suite, asked for by name, offers tools and scores the calls: 60
+items in six families of ten, a third of them in Korean. No tool runs and no
+model judges.
+
+| family | the item | right when |
+| --- | --- | --- |
+| `args` | one tool, typed arguments (string, integer, number, boolean, enum, array, object) | the one call, every value equal |
+| `pick` | several similar tools | the one that fits is called |
+| `two` | two independent calls in one turn | both calls, in either order |
+| `none` | no tool fits, or the answer is in the prompt | text and no call; the text is not judged |
+| `escape` | quotes, newlines, backslashes, paths, code, Korean, closing tags and braces in an argument | the text arrives unchanged |
+| `result` | a tool result is in the conversation | the next call uses it |
+
+Numbers are equal by value (5.0 is 5); there is no other tolerance. A wrong item
+has one code, in its record (`fail_code`) and counted by family on the card:
+`no_call`, `wrong_tool`, `bad_json`, `wrong_args`, `extra_call`,
+`called_when_not_needed`, `empty_reply` (`none`: no call and no text) and `cut`
+(the token cap or the wall limit ended the reply). The request leaves
+`tool_choice` and `parallel_tool_calls` out, so the server's defaults and its
+call parser are part of what is measured.
 
 A clip renders from the tape, never a screen recording, and plays at 1:1 —
 nothing is compressed unless you ask, because a clip that sped a run up would

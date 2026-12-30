@@ -1,0 +1,26 @@
+┌──────────────────────────────────────────────────────────────────────┐
+│ toktape test                                    20261124-100000-qwen │
+├──────────────────────────────────────────────────────────────────────┤
+│ MODEL    qwen.gguf · Q4_K_M · ?                                      │
+│ ENGINE   llama-server ? · ?                                          │
+│ RIG      ? · ? · ?                                                   │
+├──────────────────────────────────────────────────────────────────────┤
+│ qwen.gguf [llama-server, Q4_K_M] / thinking default                  │
+│ tools         88.3 % [50.0, 99.0] n=60  med 40 tok · 2 s             │
+│ tools/args    90.0 % [50.0, 99.0] n=10  med 40 tok · 2 s             │
+│ tools/pick    100.0 % [50.0, 99.0] n=10  med 40 tok · 2 s            │
+│ tools/two     70.0 % [50.0, 99.0] n=10  med 40 tok · 2 s             │
+│ tools/none    90.0 % [50.0, 99.0] n=10  med 40 tok · 2 s             │
+│ tools/escape  80.0 % [50.0, 99.0] n=10  med 40 tok · 2 s             │
+│ tools/result  100.0 % [50.0, 99.0] n=10  med 40 tok · 2 s            │
+│ tools: 7 of 60 wrong · no_call 2 (two 2) · wrong_args 3 (args 1,     │
+│ escape 2) · extra_call 1 (two 1) · called_when_not_needed 1 (none 1) │
+├──────────────────────────────────────────────────────────────────────┤
+│ Request       temperature 0 · seed 0 · thinking default              │
+│ Cap           8,192 tokens, reasoning and answer                     │
+│ Observed      reasoning on 0 of 60 items, 0 % of output tokens       │
+│ Parallel      4 items in flight                                      │
+│               a batching server may answer differently than at 1     │
+├──────────────────────────────────────────────────────────────────────┤
+│                toktape · github.com/midagedev/toktape                │
+└──────────────────────────────────────────────────────────────────────┘

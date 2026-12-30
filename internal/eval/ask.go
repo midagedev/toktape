@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/midagedev/toktape/internal/eval/toolcall"
 	"github.com/midagedev/toktape/internal/server"
 )
 
@@ -59,8 +60,11 @@ var ThinkingOffPlan = ThinkingPlan{kind: thinkOff}
 
 // chatBody is the request, its keys in modelbench's order.
 type chatBody struct {
-	Model              string          `json:"model,omitempty"`
-	Messages           []chatMessage   `json:"messages"`
+	Model    string `json:"model,omitempty"`
+	Messages any    `json:"messages"` // []chatMessage, or a tools item's own messages
+	// Tools is what a tools item offers; no tool_choice goes with it, so the
+	// server's default ("auto") decides.
+	Tools              []toolcall.Tool `json:"tools,omitempty"`
 	Temperature        int             `json:"temperature"`
 	Seed               int             `json:"seed"`
 	MaxTokens          int             `json:"max_tokens"`
@@ -77,10 +81,11 @@ func RequestBody(model, prompt string, maxTokens int) json.RawMessage {
 
 // RequestBodyFor is the JSON an item is sent as under a thinking plan.
 func RequestBodyFor(model, prompt string, maxTokens int, plan ThinkingPlan) json.RawMessage {
-	body := chatBody{
-		Model: model, Messages: []chatMessage{{Role: "user", Content: prompt}},
-		MaxTokens: maxTokens,
-	}
+	return encodeBody(chatBody{Model: model, Messages: []chatMessage{{Role: "user", Content: prompt}}, MaxTokens: maxTokens}, plan)
+}
+
+// encodeBody writes a request under a thinking plan.
+func encodeBody(body chatBody, plan ThinkingPlan) json.RawMessage {
 	switch plan.kind {
 	case thinkOff:
 		body.ReasoningEffort = "none"
@@ -128,10 +133,19 @@ type reply struct {
 	// is a result, not an error: the item stays in N as not correct.
 	timedOut  bool
 	wallLimit time.Duration
+	// calls is the message's tool_calls as the server sent it, nil when it
+	// sent none.
+	calls json.RawMessage
 }
 
 // noAnswer is true when the reply held reasoning and no answer text.
 func (r reply) noAnswer() bool { return r.reasoned && strings.TrimSpace(r.answer) == "" }
+
+// called is true when the reply carried a tool call.
+func (r reply) called() bool {
+	c := strings.TrimSpace(string(r.calls))
+	return c != "" && c != "null" && c != "[]"
+}
 
 // capHit is true when the server ended the reply on the token cap.
 func (r reply) capHit() bool { return r.finishReason == "length" }
@@ -155,6 +169,9 @@ type chatResponse struct {
 			Content          *string `json:"content"`
 			ReasoningContent *string `json:"reasoning_content"`
 			Reasoning        *string `json:"reasoning"`
+			// ToolCalls is read by the suite that offers tools (readCalls); the
+			// others take a reply whatever is in it.
+			ToolCalls json.RawMessage `json:"tool_calls"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -282,6 +299,7 @@ func readReply(raw []byte) (reply, error) {
 		finishReason:     ch.FinishReason,
 		promptTokens:     resp.Usage.PromptTokens,
 		completionTokens: resp.Usage.CompletionTokens,
+		calls:            ch.Message.ToolCalls,
 	}
 	if ch.Message.Content != nil {
 		r.content = *ch.Message.Content

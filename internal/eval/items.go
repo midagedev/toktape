@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/midagedev/toktape/internal/eval/toolcall"
 	"github.com/midagedev/toktape/internal/kogen"
 )
 
@@ -23,6 +24,9 @@ const (
 	// SuiteKogen is the Korean generation suite (internal/kogen): not in the
 	// default set, asked for by name.
 	SuiteKogen = "kogen"
+	// SuiteTools is the tool-call suite (internal/eval/toolcall): asked for by
+	// name too.
+	SuiteTools = "tools"
 )
 
 // Suites lists the suites a run asks by default, in order.
@@ -30,7 +34,7 @@ var Suites = []string{SuiteKMMLU, SuiteMMLUPro, SuiteHumanEval}
 
 // AllSuites lists every suite this build can run: the default set and the
 // ones asked for by name.
-var AllSuites = []string{SuiteKMMLU, SuiteMMLUPro, SuiteHumanEval, SuiteKogen}
+var AllSuites = []string{SuiteKMMLU, SuiteMMLUPro, SuiteHumanEval, SuiteKogen, SuiteTools}
 
 // KnownSuite reports whether name is a suite this build can run.
 func KnownSuite(name string) bool {
@@ -76,9 +80,10 @@ type HEItem struct {
 // Dataset is one suite's items and what identifies them.
 type Dataset struct {
 	Suite string
-	MC    []MCItem     // kmmlu, mmlupro
-	HE    []HEItem     // humaneval
-	KG    []kogen.Item // kogen
+	MC    []MCItem        // kmmlu, mmlupro
+	HE    []HEItem        // humaneval
+	KG    []kogen.Item    // kogen
+	TC    []toolcall.Item // tools
 	// Revision names the upstream datasets and their revisions the items
 	// were sampled from, "" for a prepared directory without a manifest.
 	Revision string
@@ -96,6 +101,8 @@ func (d *Dataset) Len() int {
 		return len(d.HE)
 	case SuiteKogen:
 		return len(d.KG)
+	case SuiteTools:
+		return len(d.TC)
 	}
 	return len(d.MC)
 }
@@ -114,6 +121,9 @@ func (d *Dataset) Limit(n int) {
 	}
 	if len(d.KG) > n {
 		d.KG = d.KG[:n]
+	}
+	if len(d.TC) > n {
+		d.TC = d.TC[:n]
 	}
 }
 

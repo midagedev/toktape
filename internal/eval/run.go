@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/midagedev/toktape/internal/budget"
@@ -63,12 +64,19 @@ type Options struct {
 	// left are named per suite. An item in flight finishes (RequestTimeout
 	// bounds it). 0 is no budget.
 	Budget time.Duration
+	// Parallel is how many items of a suite are in flight at most; 0 and 1
+	// are one at a time. The records keep the item order whatever order the
+	// replies come in, and the tape's Concurrency holds the number: a server
+	// that batches streams may answer differently than one stream at a time.
+	Parallel int
 
 	// RequestTimeout is the per-item wall limit: one request's time, and a
 	// request that reaches it is not retried. The item stays in N as not
 	// correct and is counted apart (MetricTimedOut).
-	RequestTimeout       time.Duration
-	TestTimeout          time.Duration
+	RequestTimeout time.Duration
+	TestTimeout    time.Duration
+	// MaxConsecutiveErrors stops the run after that many items in a row that
+	// got no answer, counted in the order the items finish.
 	MaxConsecutiveErrors int
 	Sandbox              SandboxConfig
 	// OpenSandbox opens the code suite's sandbox; nil is OpenSandbox.
@@ -81,8 +89,10 @@ type Options struct {
 	GPU       gpu.Collector
 	HostLabel recorder.HostLabel
 	HTTP      *http.Client
-	// Sleep waits between tries of a request; nil sleeps for real.
-	Sleep    func(time.Duration)
+	// Sleep waits between tries of a request; nil sleeps for real. With
+	// Parallel above 1 it is called from several goroutines.
+	Sleep func(time.Duration)
+	// Progress and Say are never called at the same time, whatever Parallel is.
 	Progress func(Progress)
 	// Say reports a line of what the run is doing (a fetch, a retry).
 	Say func(string)
@@ -157,6 +167,10 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	if opts.MaxTokens < 0 || opts.Budget < 0 {
 		return nil, fmt.Errorf("max tokens %d and budget %s: use 0 for the default, or a positive value", opts.MaxTokens, opts.Budget)
 	}
+	if opts.Parallel < 0 {
+		return nil, fmt.Errorf("parallel %d: use 1 for one item at a time, or the number of items in flight", opts.Parallel)
+	}
+	opts.Parallel = max(opts.Parallel, 1)
 	suites := opts.Suites
 	if len(suites) == 0 {
 		suites = Suites
@@ -171,9 +185,21 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		}
 		seen[s] = true
 	}
+	// One line at a time: a retry is reported from the goroutine of its item
+	// while another item's progress is printed.
+	var lines sync.Mutex
 	say := func(s string) {
 		if opts.Say != nil {
+			lines.Lock()
+			defer lines.Unlock()
 			opts.Say(s)
+		}
+	}
+	if report := opts.Progress; report != nil {
+		opts.Progress = func(p Progress) {
+			lines.Lock()
+			defer lines.Unlock()
+			report(p)
 		}
 	}
 
@@ -204,6 +230,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 			return nil, err
 		}
 		say("code runs in a " + sb.Kind() + " sandbox")
+		sb = oneProgramAtATime(sb)
 	}
 
 	data := make([]*Dataset, len(suites))
@@ -241,6 +268,10 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		if w := cp.Warning(); w != "" {
 			warnings = append(warnings, w)
 		}
+	}
+	if w := slotWarning(ctx, client.WithBaseURL(base), opts.Parallel); w != "" {
+		say(w)
+		warnings = append(warnings, w)
 	}
 	a := &asker{
 		http: opts.HTTP, url: strings.TrimRight(base, "/") + "/v1/chat/completions",
@@ -318,7 +349,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		Server:         tape.ServerInfo{Kind: id.Kind, URL: base, Host: host.Hostname, Build: id.Build, Commit: id.Commit},
 		Model:          mi,
 		Host:           host,
-		Concurrency:    1,
+		Concurrency:    opts.Parallel,
 		Warnings:       warnings,
 		Mode:           tape.ModeEval,
 		Eval:           sum,
@@ -344,6 +375,9 @@ func (systemClock) Now() time.Time { return time.Now() }
 func loadDataset(ctx context.Context, opts Options, suite string, say func(string)) (*Dataset, error) {
 	if suite == SuiteKogen {
 		return &Dataset{Suite: suite, KG: kogen.Items(), Revision: kogen.Revision, SHA256: kogen.SHA256, Origin: "built in"}, nil
+	}
+	if suite == SuiteTools {
+		return toolsDataset()
 	}
 	if opts.DataDir != "" {
 		return LoadDir(opts.DataDir, suite)
@@ -424,35 +458,84 @@ type runner struct {
 	budgetCut bool
 }
 
-// runSuite asks every item of a suite in file order. It returns non-nil when
-// the run must stop: ctx ended, or too many errors in a row.
+// finished is one item of a suite that is no longer in flight.
+type finished struct {
+	k   int // the item's place in the suite
+	rec tape.EvalRecord
+	err error
+}
+
+// ask sends one item of a suite and scores the reply. It is called from
+// several goroutines at once, so it reads the runner and writes nothing of it.
+func (r *runner) ask(ctx context.Context, d *Dataset, k int) (tape.EvalRecord, error) {
+	switch d.Suite {
+	case SuiteHumanEval:
+		return r.askCode(ctx, d.HE[k])
+	case SuiteKogen:
+		return r.askKogen(ctx, d.KG[k])
+	case SuiteTools:
+		return r.askTools(ctx, d.TC[k])
+	}
+	return r.askMC(ctx, d, d.MC[k])
+}
+
+// runSuite asks every item of a suite, started in file order with at most
+// Options.Parallel of them in flight, and appends their records in file order.
+// It returns non-nil when the run must stop: ctx ended, or too many errors in
+// a row. This goroutine alone starts items, reads their results and counts;
+// the errors in a row are counted in the order the items finish.
+//
+// A stop cancels the items in flight. One the cancel cut is dropped; one that
+// had finished before the cancel reached it is kept. The budget cancels
+// nothing: it only ends the starting.
 func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 	n := d.Len()
 	suiteStart := time.Now()
+	ictx, cancelItems := context.WithCancel(ctx)
+	defer cancelItems()
+
 	done, correct, consecutive, capHits, noAnswer, timedOut := 0, 0, 0, 0, 0, 0
-	for k := 0; k < n; k++ {
-		if ctx.Err() != nil {
-			return &Stopped{Reason: interrupt.Reason(ctx), Done: len(r.recs), Total: total, Cause: ctx.Err()}
+	recs := make([]*tape.EvalRecord, n) // by item; nil for one that was not asked or was dropped
+	results := make(chan finished, r.opts.Parallel)
+	started, inFlight, over := 0, 0, 0
+	budgetOver := false
+	var stopped *Stopped
+	stop := func(reason string, cause error) {
+		if stopped == nil {
+			stopped = &Stopped{Reason: reason, Total: total, Cause: cause}
+			cancelItems()
 		}
-		if r.opts.Budget > 0 && time.Since(r.t0) >= r.opts.Budget {
-			r.budgetCut = true
-			return nil
+	}
+	for {
+		for started < n && inFlight < r.opts.Parallel && stopped == nil && !budgetOver {
+			if ctx.Err() != nil {
+				stop(interrupt.Reason(ctx), ctx.Err())
+				break
+			}
+			if r.opts.Budget > 0 && time.Since(r.t0) >= r.opts.Budget {
+				budgetOver = true
+				break
+			}
+			k := started
+			started++
+			inFlight++
+			go func() {
+				rec, err := r.ask(ictx, d, k)
+				results <- finished{k: k, rec: rec, err: err}
+			}()
 		}
-		var rec tape.EvalRecord
-		var err error
-		switch d.Suite {
-		case SuiteHumanEval:
-			rec, err = r.askCode(ctx, d.HE[k])
-		case SuiteKogen:
-			rec, err = r.askKogen(ctx, d.KG[k])
-		default:
-			rec, err = r.askMC(ctx, d, d.MC[k])
+		if inFlight == 0 {
+			break
 		}
+		f := <-results
+		inFlight--
+		rec, err := f.rec, f.err
 		if err != nil && !isItemError(err) {
-			// ctx ended in the middle of the item: it is not an answer.
-			return &Stopped{Reason: interrupt.Reason(ctx), Done: len(r.recs), Total: total, Cause: err}
+			// The run's stop ended the item in the middle: it is not an answer.
+			stop(interrupt.Reason(ctx), err)
+			continue
 		}
-		rec.Index = len(r.recs)
+		over++
 		rec.Suite = d.Suite
 		if err != nil {
 			rec.Error = err.Error()
@@ -484,13 +567,12 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 				noAnswer++
 			}
 		}
-		r.recs = append(r.recs, rec)
+		recs[f.k] = &rec
 		if r.opts.Progress != nil {
+			// The time left is the time per finished item so far, which holds
+			// for any number in flight.
 			el := time.Since(suiteStart)
-			var eta time.Duration
-			if k+1 > 0 {
-				eta = time.Duration(float64(el) / float64(k+1) * float64(n-k-1))
-			}
+			eta := time.Duration(float64(el) / float64(over) * float64(n-over))
 			r.opts.Progress(Progress{Suite: d.Suite, Done: done, Total: n, Correct: correct, Elapsed: el, ETA: eta, CapHits: capHits, NoAnswer: noAnswer, TimedOut: timedOut, Error: rec.Error, ItemID: rec.ItemID})
 		}
 		if consecutive >= r.opts.MaxConsecutiveErrors {
@@ -499,13 +581,36 @@ func (r *runner) runSuite(ctx context.Context, d *Dataset, total int) *Stopped {
 			if last == "" {
 				last = rec.Detail
 			}
-			return &Stopped{
-				Reason: fmt.Sprintf("%d errors in a row, the server is unusable (last: %s)", consecutive, clipText(last, 200)),
-				Done:   len(r.recs), Total: total, Cause: errors.New(last),
-			}
+			stop(fmt.Sprintf("%d errors in a row, the server is unusable (last: %s)", consecutive, clipText(last, 200)), errors.New(last))
 		}
 	}
+	for _, rec := range recs {
+		if rec != nil {
+			rec.Index = len(r.recs)
+			r.recs = append(r.recs, *rec)
+		}
+	}
+	if stopped != nil {
+		stopped.Done = len(r.recs)
+		return stopped
+	}
+	r.budgetCut = budgetOver
 	return nil
+}
+
+// slotWarning is the note of a run that keeps more items in flight than the
+// server has slots: the items past the slots wait in the server's queue, and
+// the wait is in their wall and inside --request-timeout. "" for one item at a
+// time, and for a server that reports no slot count.
+func slotWarning(ctx context.Context, c *server.Client, parallel int) string {
+	if parallel <= 1 {
+		return ""
+	}
+	p, err := c.Props(ctx)
+	if err != nil || p.TotalSlots <= 0 || p.TotalSlots >= parallel {
+		return ""
+	}
+	return fmt.Sprintf("%d items in flight on a server with total_slots %d: the others wait in its queue, and the wait counts in each item's wall and against its request timeout", parallel, p.TotalSlots)
 }
 
 // primaryVariant is the Scores key that decides an item: the plus tests for
@@ -639,7 +744,8 @@ func (r *runner) askCode(ctx context.Context, it HEItem) (tape.EvalRecord, error
 }
 
 // summarise is the per-suite rows of the summary: one row for a suite with one
-// rule, base and plus for HumanEval, the kogen rows for kogen. Every row also
+// rule, base and plus for HumanEval, the kogen rows for kogen, and one a family
+// beside the suite's own for tools. Every row also
 // carries the suite's cost and outcome counts in Metrics (see suiteCost) and
 // its budget curve up to cap (see withBudget).
 func summarise(d *Dataset, recs []tape.EvalRecord, cap int) []tape.EvalSuiteSummary {
@@ -648,6 +754,13 @@ func summarise(d *Dataset, recs []tape.EvalRecord, cap int) []tape.EvalSuiteSumm
 	}
 	if d.Suite == SuiteKogen {
 		rows := summariseKogen(d, recs)
+		for i := range rows {
+			withBudget(&rows[i], recs, cap)
+		}
+		return rows
+	}
+	if d.Suite == SuiteTools {
+		rows := summariseTools(d, recs)
 		for i := range rows {
 			withBudget(&rows[i], recs, cap)
 		}
@@ -663,32 +776,38 @@ func summarise(d *Dataset, recs []tape.EvalRecord, cap int) []tape.EvalSuiteSumm
 			mine = append(mine, rec)
 		}
 	}
-	cost := suiteCost(mine, d.Len())
 	var out []tape.EvalSuiteSummary
 	for _, v := range variants {
-		s := tape.EvalSuiteSummary{Suite: d.Suite, Variant: v, DataRevision: d.Revision, DataSHA256: d.SHA256}
-		for _, rec := range mine {
-			if rec.Error != "" {
-				s.Errors++
-				continue
-			}
-			s.N++
-			if rec.Scores[v] {
-				s.Correct++
-			}
-			if rec.ParseFail {
-				s.ParseFail++
-			}
-			if rec.ThinkLeak {
-				s.ThinkLeak++
-			}
-		}
-		s.WilsonLo, s.WilsonHi = Wilson(s.Correct, s.N)
-		s.Metrics = copyMetrics(cost)
+		s := scoreRow(d, "", v, mine, d.Len())
 		withBudget(&s, mine, cap)
 		out = append(out, s)
 	}
 	return out
+}
+
+// scoreRow is one accuracy row over the records it is given, planned of which
+// the run had to ask.
+func scoreRow(d *Dataset, family, variant string, recs []tape.EvalRecord, planned int) tape.EvalSuiteSummary {
+	s := tape.EvalSuiteSummary{Suite: d.Suite, Variant: variant, Family: family, DataRevision: d.Revision, DataSHA256: d.SHA256}
+	for _, rec := range recs {
+		if rec.Error != "" {
+			s.Errors++
+			continue
+		}
+		s.N++
+		if rec.Scores[variant] {
+			s.Correct++
+		}
+		if rec.ParseFail {
+			s.ParseFail++
+		}
+		if rec.ThinkLeak {
+			s.ThinkLeak++
+		}
+	}
+	s.WilsonLo, s.WilsonHi = Wilson(s.Correct, s.N)
+	s.Metrics = suiteCost(recs, planned)
+	return s
 }
 
 // Metric names a row carries beside the kogen scorers' own: counts and
@@ -701,14 +820,6 @@ const (
 	MetricMedianWall   = "median_wall_s"        // median seconds per item
 	MetricNotRun       = "not_run"              // items of the suite the run did not ask
 )
-
-func copyMetrics(m map[string]float64) map[string]float64 {
-	out := make(map[string]float64, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
 
 // suiteCost is the outcome counts and the cost per item of the answered
 // records of one suite: cap hits, no-answer items, median output tokens and
