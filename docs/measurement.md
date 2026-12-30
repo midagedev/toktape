@@ -97,12 +97,14 @@ more than it is.
   or whose cap is under 4096 tokens, prints `cap-bound: N of M items hit the
   cap (max_tokens X)` and its score carries `*`: it ranks how long the model
   thinks against the cap, not how well it answers. `toktape eval --paired`
-  refuses a pair with a cap-bound row; `--allow-cap-bound` pairs it at the
-  common budget (the smaller of the two caps) instead of by the headline. An
+  and `toktape eval --table` both refuse tapes with a cap-bound row;
+  `--allow-cap-bound` compares them at the common budget instead of by the
+  headline. That budget is the smallest cap among the tapes, and in a table
+  every score is read at it, the baseline's too. An
   item whose output length the server did not report counts at a budget only
   when it finished and the budget is at least its run's cap; at the common
   budget, a correct such item of the tape with the larger cap is left out of
-  the pair on both sides (the table says how many), never scored wrong on one
+  the pair on both sides (a note says how many), never scored wrong on one
   side.
 - **The default cap fits the server.** `--max-tokens auto` is the server's
   context less the longest prompt and the template's margin, at most 65536;

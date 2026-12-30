@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -14,6 +12,7 @@ import (
 	"github.com/midagedev/toktape/internal/eval"
 	"github.com/midagedev/toktape/internal/interrupt"
 	"github.com/midagedev/toktape/internal/recorder"
+	"github.com/midagedev/toktape/internal/server"
 	"github.com/midagedev/toktape/internal/tape"
 )
 
@@ -68,6 +67,14 @@ Usage:
   tokens per item. It refuses what --paired refuses. Its use is several files
   of one model: run each with the same flags, then put the tapes side by side.
 
+  -o json leaves one JSON object on stdout and nothing else. For a run it is the
+  run summary, the object "toktape card <tape> -o json" prints for the tape; the
+  progress and the line "tape  PATH" are on stderr. For --paired it is the two
+  labels (a, b), the budget when the pair is read at one, the rows and the notes;
+  for --table the baseline, the rows and the notes. A refusal or a failure is
+  {"error":{...}} instead, and a run that was stopped still prints the summary of
+  what it kept, with its own exit code.
+
   SIGINT or SIGTERM stops the run: no new request goes out, the requests in
   flight are cancelled, and the tape is written with the items finished, its
   warnings reading "stopped after N of M items: interrupted by SIGTERM". One
@@ -99,6 +106,9 @@ Usage:
 
 Flags:
   --url URL             server to attach to (default: discover)
+  --api-key-env NAME    the environment variable that holds the server's key,
+                        sent as a bearer token to the --url server and to no
+                        other. It takes the variable's name, never the key
   --model NAME          "model" to send (default: the model the server reports)
   --suites LIST         kmmlu,mmlupro,humaneval (default: those three), and by
                         name only kogen, the Korean generation suite, and
@@ -157,8 +167,9 @@ Flags:
   --allow-cap-bound     with --paired or --table, compare tapes that have a
                         cap-bound row at the common budget (the smallest of
                         the caps) instead of refusing them
-  -o FORMAT             with --table: json, or md (the same as --markdown)
-  --markdown            with --table: the table to paste, not the terminal's
+  -o, --output FORMAT   json, or md for text to paste: the run, the --paired
+                        pair (whose own text is Markdown already) or the --table
+  --markdown            the same as -o md
   --out DIR             where the tape is written (default ~/.toktape/runs)
   --tag TEXT, --note TEXT  label the run
   --host-label TEXT     store TEXT as the hostname
@@ -194,7 +205,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	python := fs.String("python", "python3", "interpreter for the namespace sandboxes")
 	paired := fs.Bool("paired", false, "compare two eval tapes")
 	tabled := fs.Bool("table", false, "compare eval tapes with the first of them")
-	markdown := fs.Bool("markdown", false, "with --table, print a table to paste")
+	markdown := fs.Bool("markdown", false, "the same as -o md")
 	output := declareOutputFlag(fs)
 	allowCapBound := fs.Bool("allow-cap-bound", false, "with --paired or --table, compare cap-bound rows at the common budget")
 	parallel := fs.Int("parallel", 1, "items of a suite in flight at once")
@@ -202,33 +213,31 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	tag := fs.String("tag", "", "label the run")
 	note := fs.String("note", "", "label the run")
 	hostLabel := fs.String("host-label", "", "store this instead of the machine's hostname")
+	apiKeyEnv := declareAPIKeyEnv(fs)
 	extra, err := parseArgs(fs, args)
 	if err != nil {
 		return c.badFlags("eval", evalUsage, fs, args, err)
 	}
-	if *tabled {
-		if *paired {
-			return c.usagef("toktape eval: --paired and --table are two comparisons; pass one")
-		}
-		format, refused := outputFor("eval", *output)
-		if refused != nil {
-			return c.fail(*refused)
-		}
-		if *markdown {
-			if format == outputJSON {
-				return c.usagef("toktape eval --table: --markdown and -o json are two formats; pass one")
-			}
-			format = outputMD
-		}
-		return runEvalTable(c, extra, eval.PairedOptions{AllowCapBound: *allowCapBound}, format)
+	format, refused := outputFor("eval", *output)
+	c.json = format.isJSON()
+	if refused != nil {
+		return c.fail(*refused)
 	}
-	if *markdown || *output != "" {
-		return c.usagef("toktape eval: --markdown and -o are for --table; a run's tape prints as JSON or markdown with toktape card <tape> -o json|md")
+	if *markdown {
+		if format == outputJSON {
+			return c.usagef("toktape eval: --markdown and -o json are two formats; pass one")
+		}
+		format = outputMD
 	}
-	if *paired {
-		return runEvalPaired(c, extra, *allowCapBound)
-	}
-	if *allowCapBound {
+	compared := eval.PairedOptions{AllowCapBound: *allowCapBound}
+	switch {
+	case *tabled && *paired:
+		return c.usagef("toktape eval: --paired and --table are two comparisons; pass one")
+	case *tabled:
+		return runEvalTable(c, extra, compared, format)
+	case *paired:
+		return runEvalPaired(c, extra, compared, format)
+	case *allowCapBound:
 		return c.usagef("toktape eval: --allow-cap-bound is for --paired and --table: it compares tapes at their common budget")
 	}
 	if len(extra) > 0 {
@@ -278,6 +287,11 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	if !okMode {
 		return c.usagef("toktape eval: --sandbox %q: use auto, container or userns", *sandboxMode)
 	}
+	hc, refused := keyedClient(fs, "eval", *url, *apiKeyEnv, server.NewHTTPClient(*parallel))
+	if refused != nil {
+		return c.fail(*refused)
+	}
+	keyed := flagSet(fs, "api-key-env")
 
 	pinned := pinCollectors(recorder.Options{})
 	opts := eval.Options{
@@ -301,6 +315,7 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 		Tag: *tag, Note: *note, Version: version,
 		FSRoot:    pinned.FSRoot,
 		GPU:       pinned.GPU,
+		HTTP:      hc,
 		HostLabel: recorder.HostLabel{Set: flagSet(fs, "host-label"), Text: *hostLabel},
 	}
 	opts.Say = func(s string) { fmt.Fprintf(c.stderr, "  %s\n", s) }
@@ -315,44 +330,37 @@ func runEval(ctx context.Context, c *cli, args []string) int {
 	tp, err := evalRun(ctx, opts)
 	var stopped *eval.Stopped
 	if err != nil && !(errors.As(err, &stopped) && tp != nil) {
-		return evalFailure(ctx, c, err, *url != "")
+		return evalFailure(ctx, c, err, *url != "", keyed)
 	}
-	path := filepath.Join(*outDir, tp.Summary.ID+tape.Ext)
 	// Only the tape is written: the ledger and the token card refuse an eval
 	// tape (tape.RunSummary.HasTokenStream).
-	if werr := tape.Write(path, tp); werr != nil {
-		return c.usagef("toktape eval: saving the run file: %v", werr)
+	path, code := c.saveAndPrint("eval", *outDir, tp, format)
+	if path == "" || stopped == nil {
+		return code
 	}
-	_, werr := fmt.Fprintf(c.stdout, "\n%s\n  tape  %s\n", card.Text(&tp.Summary), tildePath(path))
-	if stopped != nil {
-		if werr != nil {
-			// The stop's own code stands; the line for the table that did not get
-			// out comes first, so the stop's line stays the last.
-			c.outputLost(werr, path)
-		}
-		if errors.Is(stopped.Cause, context.Canceled) {
-			// One line: the signal, the items finished, the file. The tape's
-			// warnings carry the same Stopped, so a reader of the file alone
-			// cannot take it for a full run.
-			return c.failf(exitInterrupted, "toktape eval: %s after %d of %d items; partial tape %s", stopped.Reason, stopped.Done, stopped.Total, tildePath(path))
-		}
-		return c.fail(failure{code: exitStreams, msg: "toktape eval: " + stopped.Error(), hint: "the tape holds the items answered so far; rerun to ask them all"})
+	// The stop's own code stands, its line comes last, and it stays off stdout,
+	// which holds the run already.
+	if errors.Is(stopped.Cause, context.Canceled) {
+		// One line: the signal, the items finished, the file. The tape's
+		// warnings carry the same Stopped, so a reader of the file alone
+		// cannot take it for a full run.
+		return c.fail(failure{code: exitInterrupted, noJSON: true,
+			msg: fmt.Sprintf("toktape eval: %s after %d of %d items; partial tape %s", stopped.Reason, stopped.Done, stopped.Total, tildePath(path))})
 	}
-	if werr != nil {
-		return c.outputLost(werr, path)
-	}
-	return exitOK
+	return c.fail(failure{code: exitStreams, noJSON: true, msg: "toktape eval: " + stopped.Error(),
+		hint: "the tape holds the items answered so far; " + keyHint(stopped, keyed, "rerun to ask them all")})
 }
 
-// evalFailure is the one place an eval error becomes an exit code.
-func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
+// evalFailure is the one place an eval error becomes an exit code. keyed says
+// the run sent a key.
+func evalFailure(ctx context.Context, c *cli, err error, urlGiven, keyed bool) int {
 	var notOff *eval.ThinkingNotOffError
 	var mismatch *eval.DataMismatchError
 	var level *eval.ThinkingLevelError
 	switch {
 	case errors.As(err, &level):
 		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
-			hint: "--thinking default sends no switch and needs no listing; --thinking off sends the off switches"})
+			hint: keyHint(err, keyed, "--thinking default sends no switch and needs no listing; --thinking off sends the off switches")})
 	case errors.Is(err, context.Canceled):
 		return c.failf(exitInterrupted, "toktape eval: %s before an item was answered; no tape written", interrupt.Reason(ctx))
 	case errors.Is(err, recorder.ErrUnreachable):
@@ -360,14 +368,14 @@ func evalFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 		if urlGiven {
 			hint = "check the host and port of --url, and that the server is up"
 		}
-		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: hint})
+		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: keyHint(err, keyed, hint)})
 	case errors.Is(err, eval.ErrNothingAsked):
 		// Not a server that answered nothing: the run never asked.
 		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
 			hint: "--budget is the run's wall limit and no item starts after it: raise it, or leave it out"})
 	case errors.Is(err, recorder.ErrAllStreamsFailed):
 		return c.fail(failure{code: exitStreams, msg: fmt.Sprintf("toktape: %v", err),
-			hint: "the server was reachable but answered no item; it has to serve POST /v1/chat/completions"})
+			hint: keyHint(err, keyed, "the server was reachable but answered no item; it has to serve POST /v1/chat/completions")})
 	case errors.As(err, &notOff):
 		return c.fail(failure{code: exitUsage, msg: "toktape eval: " + err.Error(),
 			hint: "fix the template, or pass --allow-no-switch to run it anyway and read think_leak per item"})
@@ -412,8 +420,9 @@ func evalCompareFailure(c *cli, flag string, err error) int {
 	return c.usagef("toktape eval %s: %v", flag, err)
 }
 
-// runEvalPaired prints McNemar's exact test per suite for two eval tapes.
-func runEvalPaired(c *cli, files []string, allowCapBound bool) int {
+// runEvalPaired prints McNemar's exact test per suite for two eval tapes. Its
+// text for a terminal is the Markdown table itself.
+func runEvalPaired(c *cli, files []string, opts eval.PairedOptions, format outputFormat) int {
 	if len(files) != 2 {
 		return c.usagef("toktape eval --paired: expected two eval tape files, got %d", len(files))
 	}
@@ -421,21 +430,20 @@ func runEvalPaired(c *cli, files []string, allowCapBound bool) int {
 	if !ok {
 		return code
 	}
-	rows, err := eval.PairedWith(tapes[0], tapes[1], eval.PairedOptions{AllowCapBound: allowCapBound})
-	if err != nil {
-		return evalCompareFailure(c, "--paired", err)
-	}
 	labels := make([]string, len(tapes))
 	for i, tp := range tapes {
 		if labels[i] = tp.Summary.Tag; labels[i] == "" {
 			labels[i] = tp.Summary.ID
 		}
 	}
-	fmt.Fprintln(c.stdout, eval.PairedTable(labels[0], labels[1], rows))
-	if n := eval.ParallelNote(labels, tapes); n != "" {
-		fmt.Fprintf(c.stdout, "\n%s\n", n)
+	r, err := eval.ReportPaired(tapes[0], tapes[1], labels[0], labels[1], opts)
+	switch {
+	case err != nil:
+		return evalCompareFailure(c, "--paired", err)
+	case format == outputJSON:
+		return c.writeObject(format, r)
 	}
-	return exitOK
+	return c.writeText(r.Markdown())
 }
 
 // runEvalTable prints several eval tapes against the first of them.
@@ -448,25 +456,15 @@ func runEvalTable(c *cli, files []string, opts eval.PairedOptions, format output
 		return code
 	}
 	t, err := eval.Table(tapes, evalTableLabels(tapes), opts)
-	if err != nil {
+	switch {
+	case err != nil:
 		return evalCompareFailure(c, "--table", err)
+	case format == outputJSON:
+		return c.writeObject(format, t)
+	case format == outputMD:
+		return c.writeText(t.Markdown())
 	}
-	switch format {
-	case outputJSON:
-		var b bytes.Buffer
-		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(t); err != nil {
-			return c.usagef("toktape eval --table: %v", err)
-		}
-		fmt.Fprint(c.stdout, b.String())
-	case outputMD:
-		fmt.Fprint(c.stdout, t.Markdown())
-	default:
-		fmt.Fprint(c.stdout, evalTableText(t))
-	}
-	return exitOK
+	return c.writeText(evalTableText(t))
 }
 
 // evalTableLabels names each tape by the model file and quant its card names.

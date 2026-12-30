@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,6 +161,41 @@ func TestParallelHoldsNItemsAndKeepsTheItemOrder(t *testing.T) {
 	}
 	if tp.Summary.Concurrency != width {
 		t.Errorf("the tape records %d in flight, want %d", tp.Summary.Concurrency, width)
+	}
+}
+
+// Eight items in flight reuse eight connections over the suite. The default
+// transport keeps two idle ones, and reopened most of the others (eval090,
+// 2026-12-30).
+func TestParallelReusesItsConnections(t *testing.T) {
+	const n, width = 40, 8
+	var opened atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"thinking_off":"both"}`) })
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5 * time.Millisecond) // long enough for the lanes to overlap
+		fmt.Fprint(w, reply1("A"))
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	opts := baseOpts(t, &stub{srv: srv}, parallelDir(t, n))
+	opts.Parallel = width
+	tp, err := Run(context.Background(), opts)
+	if err != nil || len(tp.Evals) != n {
+		t.Fatalf("err %v", err)
+	}
+	// A dial that lost the race to a connection just freed is still counted, so
+	// a few above the width are the pool at work; one a request is not.
+	got := opened.Load()
+	t.Logf("%d items, %d in flight: %d connections", n, width, got)
+	if got < width || got > width+4 {
+		t.Errorf("%d connections for %d items with %d in flight, want about %d", got, n, width, width)
 	}
 }
 

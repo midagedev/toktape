@@ -10,19 +10,75 @@ import (
 
 // PairedRow is one suite of a paired comparison: the items both runs answered,
 // split by which run got them right.
+//
+// Its JSON names are TableRow's and TableVersus' where the figure is the same.
 type PairedRow struct {
-	Suite                          string
-	N, Both, OnlyA, OnlyB, Neither int
-	AccA, AccB                     float64 // percent
-	Diff                           float64 // percent, A minus B
-	P                              float64 // McNemar exact, two-sided
+	Suite string `json:"suite"`
+	// Variant is TableRow's: "plus" for humaneval.
+	Variant string  `json:"variant,omitempty"`
+	N       int     `json:"n"`
+	Both    int     `json:"both"`
+	OnlyA   int     `json:"only_a"`
+	OnlyB   int     `json:"only_b"`
+	Neither int     `json:"neither"`
+	AccA    float64 `json:"score_a_pct"`
+	AccB    float64 `json:"score_b_pct"`
+	Diff    float64 `json:"a_minus_b_points"` // the opposite sign of TableVersus.Diff
+	P       float64 `json:"mcnemar_p"`        // exact, two-sided
 	// Budget is the common budget in output tokens the row was paired at (an
 	// item right only when correct and finished within it); 0 is the headline.
-	Budget int
+	// PairedReport.Budget holds it for every row.
+	Budget int `json:"-"`
 	// Unplaced is the items both tapes answered that were left out of the pair
 	// at the common budget, because one tape's standing for them is not known
 	// (see budgetVerdicts); they are in neither N, nor any other count.
-	Unplaced int
+	Unplaced int `json:"unplaced,omitempty"`
+}
+
+// PairedReport is a paired comparison as it is printed.
+type PairedReport struct {
+	A PairedSide `json:"a"`
+	B PairedSide `json:"b"`
+	// Budget is the common budget in output tokens every row was paired at; 0
+	// is the headline.
+	Budget int         `json:"budget,omitempty"`
+	Rows   []PairedRow `json:"rows"`
+	// Notes are what a reader has to know beside the figures.
+	Notes []string `json:"notes"`
+}
+
+// PairedSide names one tape of a pair.
+type PairedSide struct {
+	Label string `json:"label"`
+	RunID string `json:"run_id"`
+}
+
+// ReportPaired is PairedWith with the tapes named and the notes a reader needs.
+func ReportPaired(a, b *tape.Tape, labelA, labelB string, opts PairedOptions) (*PairedReport, error) {
+	rows, err := PairedWith(a, b, opts)
+	if err != nil {
+		return nil, err
+	}
+	r := &PairedReport{
+		A:      PairedSide{Label: labelA, RunID: a.Summary.ID},
+		B:      PairedSide{Label: labelB, RunID: b.Summary.ID},
+		Budget: rows[0].Budget, Rows: rows, Notes: []string{},
+	}
+	for _, n := range []string{leftOutNote(rows), ParallelNote([]string{labelA, labelB}, []*tape.Tape{a, b})} {
+		if n != "" {
+			r.Notes = append(r.Notes, n)
+		}
+	}
+	return r, nil
+}
+
+// Markdown is the table with its notes under it.
+func (r *PairedReport) Markdown() string {
+	out := pairedGrid(r.A.Label, r.B.Label, r.Rows)
+	for _, n := range r.Notes {
+		out += "\n\n" + n
+	}
+	return out + "\n"
 }
 
 // PairedMismatchError is two tapes whose suite was asked of different items.
@@ -312,8 +368,16 @@ func verdictsAt(tp *tape.Tape, suite string, common int) (out, unplaced map[stri
 	return verdicts(tp, suite), nil
 }
 
-// PairedTable is summary.py's paired table.
+// PairedTable is summary.py's paired table, what was left out of it below.
 func PairedTable(labelA, labelB string, rows []PairedRow) string {
+	out := pairedGrid(labelA, labelB, rows)
+	if n := leftOutNote(rows); n != "" {
+		out += "\n\n" + n
+	}
+	return out
+}
+
+func pairedGrid(labelA, labelB string, rows []PairedRow) string {
 	var b strings.Builder
 	if len(rows) > 0 && rows[0].Budget > 0 {
 		fmt.Fprintf(&b, "Paired, %s (A) against %s (B), items both answered, at the common budget of %d output tokens: an item is right only when it is correct and finished within the budget. The headline scores are not compared, because a row is cap-bound. McNemar exact two-sided p.\n\n", labelA, labelB, rows[0].Budget)
@@ -328,16 +392,22 @@ func PairedTable(labelA, labelB string, rows []PairedRow) string {
 			b.WriteByte('\n')
 		}
 	}
+	return b.String()
+}
+
+// leftOutNote counts the items a pair at the common budget left out, "" for
+// none.
+func leftOutNote(rows []PairedRow) string {
 	var left []string
 	for _, r := range rows {
 		if r.Unplaced > 0 {
 			left = append(left, fmt.Sprintf("%s %d", r.Suite, r.Unplaced))
 		}
 	}
-	if len(left) > 0 {
-		fmt.Fprintf(&b, "\n\nLeft out of the pair, by suite: %s. These items are correct in the tape with the larger cap, which reported no output length for them, so whether they fit the common budget is not known; they are dropped from both tapes, not scored wrong on one side.", strings.Join(left, ", "))
+	if len(left) == 0 {
+		return ""
 	}
-	return b.String()
+	return fmt.Sprintf("Left out of the pair, by suite: %s. These items are correct in the tape with the larger cap, which reported no output length for them, so whether they fit the common budget is not known; they are dropped from both tapes, not scored wrong on one side.", strings.Join(left, ", "))
 }
 
 // PairedRowOf is one suite's row from the two runs' verdicts by item id: the
@@ -363,7 +433,7 @@ func PairedRowOf(suite string, va, vb map[string]bool) (PairedRow, bool) {
 	if r.N == 0 {
 		return r, false
 	}
-	r.Suite = suite
+	r.Suite, r.Variant = suite, primaryVariant(suite)
 	r.Neither = r.N - r.Both - r.OnlyA - r.OnlyB
 	n := float64(r.N)
 	r.AccA = 100 * float64(r.Both+r.OnlyA) / n

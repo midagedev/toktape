@@ -121,8 +121,10 @@ Careful: one invocation can block for ten minutes
   same object the .toktape file stores under "summary". ` + "`-o jsonl`" + ` prints the
   same object on one line and nothing else on it, so runs appended to one
   file stay one object per line. It has no "error" key; that is how a reader
-  tells success from failure. Pin the shape with "toktape_version". The
-  fields most callers want:
+  tells success from failure. ` + "`eval -o json`" + ` and ` + "`agent -o json`" + ` print what
+  ` + "`card <tape> -o json`" + ` prints for the tape they wrote: the scores are under
+  "eval", and the tape's path is on stderr ("tape  PATH"). Pin the shape with
+  "toktape_version". The fields most callers want:
 
     id                            the run id, and the .toktape file's basename
     toktape_version               the build that recorded it
@@ -209,6 +211,12 @@ The ledger formats
   "code" is one of: usage, unreachable, streams, unavailable, publish,
   interrupted. It is the name of "exit", so a reader needs only one of the
   two. "hint" is absent when there is nothing useful to say.
+
+A server that wants a key
+  eval, agent and check take --api-key-env NAME with --url: NAME is the
+  environment variable that holds the key, never the key itself. It is sent to
+  that server's origin alone and is in no tape, card or message. A 401 or a 403
+  names the flag in its hint. The other verbs have no flag for a key.
 
 Unknown is never guessed
   A figure toktape did not observe is "" or 0 in the JSON and prints as "?" on

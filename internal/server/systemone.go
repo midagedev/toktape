@@ -33,14 +33,8 @@ import (
 const SystemOnePath = "/v1/systemone"
 
 // systemOneClient keeps connections alive for as many lanes as a burst
-// uses. http.DefaultTransport keeps two idle connections per host, so a
-// four-lane burst would redial on most requests and bill the dial to the
-// engine's latency.
-var systemOneClient = &http.Client{Transport: func() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.MaxIdleConnsPerHost = 64
-	return t
-}()}
+// uses: a lane that redialled would bill the dial to the engine's latency.
+var systemOneClient = NewHTTPClient(idleConnsPerHost)
 
 // PostSystemOne posts body to baseURL's /v1/systemone and returns the
 // response bytes with the two instants the latency is made of: sent is taken

@@ -105,13 +105,16 @@ func TestEvalTableRefusals(t *testing.T) {
 		args []string
 		want string
 	}{
-		"one tape":                {[]string{"eval", "--table", a}, "one or more to compare with it"},
-		"with paired":             {[]string{"eval", "--table", "--paired", a, b}, "pass one"},
-		"two formats":             {[]string{"eval", "--table", "--markdown", "-o", "json", a, b}, "two formats"},
-		"unknown format":          {[]string{"eval", "--table", "-o", "csv", a, b}, "eval takes -o json or md"},
-		"markdown without table":  {[]string{"eval", "--markdown"}, "are for --table"},
-		"-o without table":        {[]string{"eval", "-o", "json"}, "are for --table"},
-		"-o with paired":          {[]string{"eval", "--paired", a, b, "-o", "json"}, "are for --table"},
+		"one tape":       {[]string{"eval", "--table", a}, "one or more to compare with it"},
+		"with paired":    {[]string{"eval", "--table", "--paired", a, b}, "pass one"},
+		"two formats":    {[]string{"eval", "--table", "--markdown", "-o", "json", a, b}, "two formats"},
+		"unknown format": {[]string{"eval", "--table", "-o", "csv", a, b}, "eval takes -o json or md"},
+		// Re-pinned 2026-12-30 (eval090): three rows here said that --markdown
+		// and -o are refused without --table. A run and --paired take both now
+		// (eval_json_test.go), so what is refused is a format eval does not have.
+		"unknown format, a run":   {[]string{"eval", "-o", "csv"}, "eval takes -o json or md"},
+		"unknown format, paired":  {[]string{"eval", "--paired", a, b, "-o", "jsonl"}, "eval takes -o json or md"},
+		"two formats, paired":     {[]string{"eval", "--paired", "--markdown", "-o", "json", a, b}, "two formats"},
 		"missing file":            {[]string{"eval", "--table", a, "none.toktape"}, "none.toktape"},
 		"parallel 0":              {[]string{"eval", "--parallel", "0"}, "--parallel 0"},
 		"allow-cap-bound, no use": {[]string{"eval", "--allow-cap-bound"}, "--paired and --table"},

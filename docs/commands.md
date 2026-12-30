@@ -89,6 +89,23 @@ different items or thinking modes are refused, and so is a cap-bound row unless
 `--allow-cap-bound`. `--paired A B` is the same test for two tapes with the full
 split.
 
+`-o json` makes any of the three one JSON object on stdout: a run prints what
+`toktape card <tape> -o json` prints for its tape (progress and the tape's path
+are on stderr), `--paired` and `--table` their rows and notes. `-o md` is the
+same for text to paste, and `--markdown` is another name for it.
+
+A server started with a key (`llama-server --api-key`, a gateway) is asked with
+`--url URL --api-key-env NAME`, in `eval`, `agent` and `check`. `NAME` is the
+environment variable that holds the key; the flag never takes the key itself. The
+key is sent to that server's own origin and to no other, a redirect included, and
+no tape, card or message holds it. A reply that quotes the key is stored with
+`[api key]` in its place.
+
+```sh
+export SERVER_KEY=...    # or read it from a file, so it is not in the history
+toktape eval --url https://llm.example --api-key-env SERVER_KEY --suites tools
+```
+
 The `tools` suite, asked for by name, offers tools and scores the calls: 60
 items in six families of ten, a third of them in Korean. No tool runs and no
 model judges.
@@ -160,7 +177,9 @@ has no verdict on is left out of every row and named.
 
 `--budget 2h` starts no episode after two hours and names what it left out. A
 signal keeps the finished episodes in a partial tape and exits 6.
-`-o json` prints one object: the run summary, the list or the table.
+`-o json` prints one object: the run summary (what `toktape card <tape> -o json`
+prints; the tape's path is on stderr), the list or the table. A server that wants
+a key takes `--api-key-env`, as `eval` does.
 
 ## Images
 

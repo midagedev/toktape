@@ -29,20 +29,6 @@ import (
 // real SIGTERM through runMain, the function main is, so they cover the
 // handler, the verb and the exit code together.
 
-// evalData12 is a prepared data directory of twelve KMMLU items, all "A".
-func evalData12(t *testing.T) string {
-	t.Helper()
-	var rows strings.Builder
-	for i := 0; i < 12; i++ {
-		fmt.Fprintf(&rows, `{"id": "kmmlu/x/%d", "subject": "x", "question": "q%d", "options": ["w", "x", "y", "z"], "answer": "A"}`+"\n", i, i)
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "kmmlu.jsonl"), []byte(rows.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 // survivingSignals keeps the test binary alive when the handler under test is
 // missing, so a broken handler fails an assertion instead of ending the run.
 func survivingSignals(t *testing.T) {
@@ -207,6 +193,26 @@ func TestEvalSignalSeesACancelThatTheServerNoticesLate(t *testing.T) {
 	if !held.Cancelled(t) {
 		t.Error("the request in flight was cancelled, and the server noticed it late: it must still be reported cancelled")
 	}
+}
+
+// Under -o json the stopped run is the one object on stdout; the stop's line
+// stays on stderr (eval090, 2026-12-30).
+func TestEvalSignalUnderJSONLeavesOneObject(t *testing.T) {
+	hermetic(t)
+	survivingSignals(t)
+	srv, _, _ := signalServer(t, 3)
+	out := t.TempDir()
+
+	var stdout, stderr bytes.Buffer
+	code := runMain(&stdout, &stderr, []string{"eval", "--url", srv.URL, "--suite", "kmmlu", "--data-dir", evalData12(t), "--out", out, "-o", "json"})
+
+	if code != 6 || !strings.Contains(stderr.String(), "toktape eval: interrupted by SIGTERM after 3 of 12 items; partial tape ") {
+		t.Errorf("exit %d, want 6\n%s", code, stderr.String())
+	}
+	if doc := oneObject(t, stdout.String()); doc["error"] != nil || !strings.Contains(stdout.String(), "stopped after 3 of 12 items: interrupted by SIGTERM") {
+		t.Errorf("the object:\n%s", stdout.String())
+	}
+	printsItsCard(t, out, "json", stdout.String(), stderr.String())
 }
 
 func TestEvalSignalBeforeAnyAnswerWritesNoTape(t *testing.T) {

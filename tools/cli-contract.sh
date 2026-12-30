@@ -152,6 +152,13 @@ row "agent --trials 0 -o json"        1 agent --trials 0 -o json
 row "agent --tasks <unknown> -o json" 1 agent --tasks nosuch -o json
 row "agent --table <one tape> -o json" 1 agent --table "$work/nope.tape" -o json
 row "agent --url <dead> -o json"      2 agent --url "$dead" --out "$runs" -o json
+row "eval --url <dead> -o json"       2 eval --url "$dead" --out "$runs" -o json
+row "eval --paired <missing> -o json" 1 eval --paired "$work/nope.tape" "$work/nope2.tape" -o json
+row "eval --table <one tape> -o json" 1 eval --table "$work/nope.tape" -o json
+for verb in eval agent; do
+	row "$verb --api-key-env <unset> -o json" 1 "$verb" --url "$dead" --api-key-env TOKTAPE_CONTRACT_UNSET --out "$runs" -o json
+done
+row "check --api-key-env <unset>"     1 check --url "$dead" --api-key-env TOKTAPE_CONTRACT_UNSET --out "$runs"
 
 # exits 3, 4 and 5 (recgap3, 2026-12-06): each needs a condition the rows above
 # cannot make, so each gets it here. A llama-server stub stands in for the

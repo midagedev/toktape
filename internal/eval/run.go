@@ -88,7 +88,10 @@ type Options struct {
 	FSRoot    string
 	GPU       gpu.Collector
 	HostLabel recorder.HostLabel
-	HTTP      *http.Client
+	// HTTP sends every request to the server, the probes included; nil is a
+	// client that keeps a connection for each of Parallel items. The Fetcher
+	// has its own.
+	HTTP *http.Client
 	// Sleep waits between tries of a request; nil sleeps for real. With
 	// Parallel above 1 it is called from several goroutines.
 	Sleep func(time.Duration)
@@ -149,9 +152,6 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 	if opts.Clock == nil {
 		opts.Clock = systemClock{}
 	}
-	if opts.HTTP == nil {
-		opts.HTTP = &http.Client{}
-	}
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = DefaultRequestTimeout
 	}
@@ -171,6 +171,9 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		return nil, fmt.Errorf("parallel %d: use 1 for one item at a time, or the number of items in flight", opts.Parallel)
 	}
 	opts.Parallel = max(opts.Parallel, 1)
+	if opts.HTTP == nil {
+		opts.HTTP = server.NewHTTPClient(opts.Parallel)
+	}
 	suites := opts.Suites
 	if len(suites) == 0 {
 		suites = Suites
@@ -203,7 +206,7 @@ func Run(ctx context.Context, opts Options) (*tape.Tape, error) {
 		}
 	}
 
-	client := server.New(opts.BaseURL)
+	client := server.New(opts.BaseURL, server.WithHTTPClient(opts.HTTP))
 	base := client.BaseURL()
 	var err error
 	if base == "" {

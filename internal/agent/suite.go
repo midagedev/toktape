@@ -61,7 +61,7 @@ type SuiteOptions struct {
 	FSRoot             string
 	GPU                gpu.Collector // nil opens the machine's
 	HostLabel          recorder.HostLabel
-	HTTP               *http.Client
+	HTTP               *http.Client // sends every request to the server; nil is the default client
 
 	// Say reports a line of what the run is doing, Progress every episode with
 	// how many of the planned ones are done.
@@ -117,7 +117,7 @@ func RunSuite(ctx context.Context, o SuiteOptions) (*tape.Tape, error) {
 		}
 	}
 
-	client := server.New(o.BaseURL)
+	client := server.New(o.BaseURL, server.WithHTTPClient(o.HTTP))
 	base := client.BaseURL()
 	var err error
 	if base == "" {

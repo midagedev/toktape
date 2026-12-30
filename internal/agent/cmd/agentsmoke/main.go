@@ -75,7 +75,7 @@ func run(ctx context.Context, w io.Writer) error {
 	var (
 		baseURL       = flag.String("base-url", "", "the OpenAI-compatible server, http://host:port")
 		model         = flag.String("model", "", "the model name to send")
-		apiKey        = flag.String("api-key", os.Getenv("OPENAI_API_KEY"), "bearer token, if the server wants one")
+		apiKey        = flag.String("api-key", "", "bearer token, if the server wants one (default: OPENAI_API_KEY)")
 		trials        = flag.Int("trials", 1, "episodes per task (trials differ by request seed; at temperature 0 a server may still return the same reply)")
 		temp          = flag.Float64("temperature", 0, "sampling temperature")
 		seed          = flag.Int("seed", 0, "request seed of trial 0; trial n sends seed+n")
@@ -95,6 +95,9 @@ func run(ctx context.Context, w io.Writer) error {
 		reference     = flag.Bool("reference", false, "run each task's reference solution through the sandbox, no model")
 	)
 	flag.Parse()
+	if *apiKey == "" { // not the flag's default: -h prints defaults
+		*apiKey = os.Getenv("OPENAI_API_KEY")
+	}
 
 	if *summary != "" {
 		return reprint(*summary, w)

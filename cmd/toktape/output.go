@@ -78,8 +78,8 @@ var verbOutputs = map[string][]outputFormat{
 	"runs":    {outputJSON, outputJSONL},
 	"show":    {outputJSON},
 	"reindex": {},
-	// eval takes a format for its --table only: a run's own output is its
-	// card, which `card <tape> -o` re-prints in every format.
+	// eval's product is an eval summary or a comparison of tapes, and either is
+	// also a Markdown text to paste.
 	"eval": {outputJSON, outputMD},
 }
 
@@ -224,6 +224,55 @@ func renderRun(tp *tape.Tape, f outputFormat) (string, error) {
 		return b.String(), nil
 	}
 	return "", fmt.Errorf("no rendering of a run as %q", f)
+}
+
+// saveAndPrint writes the tape of an eval or an agent run under dir and prints
+// the run: the card with the tape's path, or under -o the document `toktape
+// card <tape> -o` prints, alone on stdout, with the path on stderr. path is ""
+// when the tape could not be written or drawn; code is what the run exits with
+// when nothing had stopped it.
+func (c *cli) saveAndPrint(verb, dir string, tp *tape.Tape, format outputFormat) (path string, code int) {
+	path = filepath.Join(dir, tp.Summary.ID+tape.Ext)
+	if err := tape.Write(path, tp); err != nil {
+		return "", c.usagef("toktape %s: saving the run file: %v", verb, err)
+	}
+	text, err := renderRun(tp, format)
+	if err != nil {
+		return "", c.usagef("toktape %s: %v", verb, err)
+	}
+	where := fmt.Sprintf("  tape  %s\n", tildePath(path))
+	if format == outputDefault {
+		text = "\n" + text + "\n" + where
+	} else {
+		fmt.Fprint(c.stderr, where)
+	}
+	if _, err := io.WriteString(c.stdout, text); err != nil {
+		return path, c.outputLost(err, path)
+	}
+	return path, exitOK
+}
+
+// writeText prints a result that is no run of its own: a comparison, a list.
+func (c *cli) writeText(text string) int {
+	if _, err := io.WriteString(c.stdout, text); err != nil {
+		return c.outputLost(err, "")
+	}
+	return exitOK
+}
+
+// writeObject is writeText for one JSON object, indented for json and on one
+// line for jsonl.
+func (c *cli) writeObject(format outputFormat, v any) int {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if format == outputJSON {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(v); err != nil {
+		return c.usagef("toktape: %v", err)
+	}
+	return c.writeText(buf.String())
 }
 
 // writeRows writes ledger rows in one export format.

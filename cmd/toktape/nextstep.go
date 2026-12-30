@@ -28,10 +28,9 @@ import (
 // An error this table does not recognise gets no invented advice: "" is
 // returned and each caller prints its own fallback sentence — a guess dressed
 // as a fix is how a first-time user learns to distrust the tool. The same
-// rule keeps the auth row honest: toktape has no flag for a key (grep for
-// Authorization/Bearer/api-key over internal/server and cmd/toktape finds
-// none), so the sentence says so instead of naming a flag that does not
-// exist.
+// rule keeps the auth row honest: the commands that ask here (record, chat)
+// have no flag for a key, so the sentence says so and names the ones that do.
+// eval, agent and check take --api-key-env and answer a 401 with keyHint.
 func nextStep(errText string, s *tape.RunSummary) string {
 	low := strings.ToLower(errText)
 	// The context-overflow class in both wordings this project has measured:
@@ -74,7 +73,7 @@ func nextStep(errText string, s *tape.RunSummary) string {
 		}
 		return modelLever(s)
 	case httpStatusIn(low, "401", "403") || strings.Contains(low, "credentials"):
-		return "the server refused the request as unauthenticated: it wants a key, and toktape has no flag for one yet"
+		return "the server refused the request as unauthenticated: it wants a key, and this command has no flag for one yet (toktape eval, agent and check take --api-key-env)"
 	case httpStatusIn(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many requests"):
 		return "the server refused the load: fewer --sessions"
 	case strings.Contains(low, "unexpected eof") ||

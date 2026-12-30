@@ -33,6 +33,20 @@ func evalData(t *testing.T) string {
 	return dir
 }
 
+// evalData12 is a prepared data directory of twelve KMMLU items, all "A".
+func evalData12(t *testing.T) string {
+	t.Helper()
+	var rows strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&rows, `{"id": "kmmlu/x/%d", "subject": "x", "question": "q%d", "options": ["w", "x", "y", "z"], "answer": "A"}`+"\n", i, i)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kmmlu.jsonl"), []byte(rows.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // evalServer answers the routes an eval run touches: reply is the letter it
 // sends for the nth request, props the /props body.
 func evalServer(t *testing.T, props string, reply func(n int32) (int, string)) (*httptest.Server, *atomic.Int32) {

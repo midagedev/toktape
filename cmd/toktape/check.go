@@ -56,6 +56,9 @@ Usage:
 
 Flags:
   --url URL             server to attach to (default: discover)
+  --api-key-env NAME    the environment variable that holds the server's key,
+                        sent as a bearer token to the --url server and to no
+                        other. It takes the variable's name, never the key
   --model NAME          the "model" every request names (default: none on a
                         server that answers /props; else the first model the
                         server lists, with a note)
@@ -74,6 +77,7 @@ func runCheck(ctx context.Context, c *cli, args []string) int {
 	outDir := fs.String("out", defaultRunsDir(), "where the tape is written")
 	tag := fs.String("tag", "", "label the run")
 	note := fs.String("note", "", "label the run")
+	apiKeyEnv := declareAPIKeyEnv(fs)
 	extra, err := parseArgs(fs, args)
 	if err != nil {
 		return c.badFlags("check", checkUsage, fs, args, err)
@@ -82,13 +86,20 @@ func runCheck(ctx context.Context, c *cli, args []string) int {
 		return c.usagef("toktape check: unexpected argument %q", extra[0])
 	}
 
-	opts := check.Options{BaseURL: *url, Model: *model, Tag: *tag, Note: *note, Version: version}
+	hc := server.NewHTTPClient(1)
+	hc.Timeout = check.DefaultTimeout
+	hc, refused := keyedClient(fs, "check", *url, *apiKeyEnv, hc)
+	if refused != nil {
+		return c.fail(*refused)
+	}
+
+	opts := check.Options{BaseURL: *url, Model: *model, Tag: *tag, Note: *note, Version: version, HTTP: hc}
 	opts.Progress = func(r tape.CheckRecord) {
 		fmt.Fprintf(c.stderr, "  %-24s %s\n", r.CaseID, checkVerdict(r))
 	}
 	tp, err := checkRun(ctx, opts)
 	if err != nil {
-		return checkFailure(c, err, *url != "")
+		return checkFailure(c, err, *url != "", flagSet(fs, "api-key-env"))
 	}
 	path := filepath.Join(*outDir, tp.Summary.ID+tape.Ext)
 	// Only the tape is written: the run ledger and the token card refuse a
@@ -120,8 +131,8 @@ func checkVerdict(r tape.CheckRecord) string {
 // checkFailure is the one place a check error becomes an exit code: the two
 // ways a run fails (check.ErrUnreachable, check.ErrNoAnswer) and the user's
 // interrupt; anything else is the invocation's (a --model the server does not
-// list).
-func checkFailure(c *cli, err error, urlGiven bool) int {
+// list). keyed says the run sent a key.
+func checkFailure(c *cli, err error, urlGiven, keyed bool) int {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return c.failf(exitUsage, "toktape check: interrupted before a case was answered")
@@ -130,12 +141,12 @@ func checkFailure(c *cli, err error, urlGiven bool) int {
 		if urlGiven {
 			hint = "check the host and port of --url, and that the server is up"
 		}
-		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: hint})
+		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: keyHint(err, keyed, hint)})
 	case errors.Is(err, check.ErrNoAnswer):
 		return c.fail(failure{
 			code: exitStreams,
 			msg:  fmt.Sprintf("toktape: %v", err),
-			hint: "the server was reachable but answered no case; it has to serve POST " + check.ChatPath,
+			hint: keyHint(err, keyed, "the server was reachable but answered no case; it has to serve POST "+check.ChatPath),
 		})
 	default:
 		return c.usagef("toktape check: %v", err)

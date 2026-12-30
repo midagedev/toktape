@@ -75,7 +75,12 @@ var retiredFlags = map[string]map[string]string{
 	"log": {
 		"n": "at most N rows is --limit N; -n is record's tokens per stream, as in llama-bench",
 	},
+	"eval":  {"api-key": apiKeyByName},
+	"agent": {"api-key": apiKeyByName},
+	"check": {"api-key": apiKeyByName},
 }
+
+const apiKeyByName = "the key is read from an environment variable: --api-key-env NAME"
 
 // pinCollectors is the seam the tests use to keep the record verb off this
 // machine. In production it is the identity: the recorder then reads the live

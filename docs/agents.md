@@ -39,8 +39,10 @@ toktape log -o sql | sqlite3 runs.db     # the same runs as a SQLite table
 toktape runs --sort decode -o json       # the site's listing, the API's body verbatim
 toktape show <id> -o json                # one published run; touches no server
 toktape reindex <id>                     # a run you own: its search row, recomputed from its record
-toktape eval --suites tools --parallel 4 # score answers, not speed; writes an eval tape
+toktape eval --suites tools --parallel 4 -o json   # score answers, not speed; writes an eval tape
 toktape eval --table A.toktape B.toktape -o json   # eval tapes against the first; touches no server
+toktape eval --paired A.toktape B.toktape -o json  # two of them with the full split
+toktape eval --url URL --api-key-env NAME          # a server with a key; agent and check take it too
 toktape agent --tasks fix -o json        # the model's coding score; bound the run with --tasks or --budget
 toktape agent --table a.toktape b.toktape -o json   # two such runs, task by task
 ```
@@ -119,6 +121,17 @@ succeeded or failed, so there is one parse path and not two. A failure
 object has an `error` key; a success object does not. `error.hint` is a
 sentence saying what to do next, and it is worth surfacing to the user
 verbatim — it is where "no server answered" becomes "pass `--url`".
+
+`toktape eval -o json` and `toktape agent -o json` print the object
+`toktape card <tape> -o json` prints for the tape they wrote, with the scores
+under `eval`. Progress and the tape's path (`tape  PATH`) are on stderr; the
+file's name is the object's `id`. A run that was stopped with items finished
+prints the same object for what it kept, with `warnings` saying so, and exits 3
+or 6.
+
+`--api-key-env NAME` names the environment variable that holds a server's key.
+Never put the key itself on the command line: toktape refuses it, and the shell
+history has it. A 401 or a 403 names the flag in the hint.
 
 **Read `caveats` before you quote any figure.** The card exists to qualify
 numbers — `Sample` under 32 generated tokens, a prompt too short to be a

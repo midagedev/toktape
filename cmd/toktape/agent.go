@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 
@@ -72,6 +69,9 @@ Usage:
 
 Flags:
   --url URL             server to attach to (default: discover)
+  --api-key-env NAME    the environment variable that holds the server's key,
+                        sent as a bearer token to the --url server and to no
+                        other. It takes the variable's name, never the key
   --model NAME          "model" to send (default: the model the server reports)
   --tasks LIST          task ids or families, separated by commas (default all);
                         upper is the harder rungs 2 to 4, floor rungs 0 and 1
@@ -107,7 +107,8 @@ Flags:
   --list                print the tasks and leave; needs no server
   --table               compare the agent tapes given as arguments
   -o, --output FORMAT   json or jsonl: one JSON object on stdout, the run
-                        summary, the list or the table
+                        summary (what "toktape card <tape> -o json" prints), the
+                        list or the table; the tape's path goes to stderr
   --out DIR             where the tape is written (default ~/.toktape/runs)
   --tag TEXT, --note TEXT  label the run; a tag also names its row in --table
   --host-label TEXT     store TEXT as the hostname
@@ -140,6 +141,7 @@ func runAgent(ctx context.Context, c *cli, args []string) int {
 	tag := fs.String("tag", "", "label the run")
 	note := fs.String("note", "", "label the run")
 	hostLabel := fs.String("host-label", "", "store this instead of the machine's hostname")
+	apiKeyEnv := declareAPIKeyEnv(fs)
 	extra, err := parseArgs(fs, args)
 	if err != nil {
 		return c.badFlags("agent", agentUsage, fs, args, err)
@@ -199,6 +201,11 @@ func runAgent(ctx context.Context, c *cli, args []string) int {
 	if !okMode {
 		return c.usagef("toktape agent: --sandbox %q: use auto, container or userns", *sandboxMode)
 	}
+	hc, refused := keyedClient(fs, "agent", *url, *apiKeyEnv, server.NewHTTPClient(1))
+	if refused != nil {
+		return c.fail(*refused)
+	}
+	keyed := flagSet(fs, "api-key-env")
 
 	pinned := pinCollectors(recorder.Options{})
 	solved, env := 0, 0
@@ -209,7 +216,7 @@ func runAgent(ctx context.Context, c *cli, args []string) int {
 		Sandbox: agent.EnvConfig{Mode: *sandboxMode, Image: *sandboxImage, Python: *python},
 		OpenEnv: agentOpenEnv, AutoCap: agentCap, Wilson: eval.Wilson,
 		Tag: *tag, Note: *note, Version: version,
-		FSRoot: pinned.FSRoot, GPU: pinned.GPU,
+		FSRoot: pinned.FSRoot, GPU: pinned.GPU, HTTP: hc,
 		HostLabel: recorder.HostLabel{Set: flagSet(fs, "host-label"), Text: *hostLabel},
 		Say:       func(s string) { fmt.Fprintf(c.stderr, "  %s\n", s) },
 		Progress: func(r tape.EvalRecord, done, total int) {
@@ -233,28 +240,11 @@ func runAgent(ctx context.Context, c *cli, args []string) int {
 	})
 	var stopped *agent.Stopped
 	if err != nil && !(errors.As(err, &stopped) && tp != nil) {
-		return agentFailure(ctx, c, err, *url != "")
+		return agentFailure(ctx, c, err, *url != "", keyed)
 	}
-	path := filepath.Join(*outDir, tp.Summary.ID+tape.Ext)
-	if werr := tape.Write(path, tp); werr != nil {
-		return c.usagef("toktape agent: saving the run file: %v", werr)
-	}
-	text, err := renderRun(tp, format)
-	if err != nil {
-		return c.usagef("toktape agent: %v", err)
-	}
-	if format == outputDefault {
-		text = fmt.Sprintf("\n%s\n  tape  %s\n", text, tildePath(path))
-	}
-	_, werr := io.WriteString(c.stdout, text)
-	if werr != nil {
-		code := c.outputLost(werr, path)
-		if stopped == nil {
-			return code
-		}
-	}
-	if stopped == nil {
-		return exitOK
+	path, code := c.saveAndPrint("agent", *outDir, tp, format)
+	if path == "" || stopped == nil {
+		return code
 	}
 	// The stop's line comes last and stays off stdout, which holds the run's one
 	// object already.
@@ -263,7 +253,7 @@ func runAgent(ctx context.Context, c *cli, args []string) int {
 			msg: fmt.Sprintf("toktape agent: %s after %d of %d episodes; partial tape %s", stopped.Reason, stopped.Done, stopped.Total, tildePath(path))})
 	}
 	return c.fail(failure{code: exitStreams, noJSON: true, msg: "toktape agent: " + stopped.Error(),
-		hint: "partial tape " + tildePath(path) + "; rerun to have every episode"})
+		hint: "partial tape " + tildePath(path) + "; " + keyHint(stopped, keyed, "rerun to have every episode")})
 }
 
 // flagOutside is the first flag given that is none of the names, "" for none.
@@ -293,7 +283,8 @@ func agentCap(ctx context.Context, sc *server.Client, model string, prompts []st
 }
 
 // agentFailure is the one place an agent run's error becomes an exit code.
-func agentFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
+// keyed says the run sent a key.
+func agentFailure(ctx context.Context, c *cli, err error, urlGiven, keyed bool) int {
 	var word *agent.ThinkingWordError
 	var room *eval.ContextTooSmallError
 	switch {
@@ -301,7 +292,7 @@ func agentFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 		return c.failf(exitInterrupted, "toktape agent: %s before an episode was scored; no tape written", interrupt.Reason(ctx))
 	case errors.As(err, &word):
 		return c.fail(failure{code: exitUsage, msg: "toktape agent: " + err.Error(),
-			hint: "--thinking default sends no switch and needs no listing"})
+			hint: keyHint(err, keyed, "--thinking default sends no switch and needs no listing")})
 	case errors.As(err, &room):
 		return c.fail(failure{code: exitUsage,
 			msg: fmt.Sprintf("toktape agent: the server's context of %d tokens is too small: the longest first prompt is ~%d tokens and the conversation is given %d to grow, which leaves no room to answer",
@@ -312,13 +303,13 @@ func agentFailure(ctx context.Context, c *cli, err error, urlGiven bool) int {
 		if urlGiven {
 			hint = "check the host and port of --url, and that the server is up"
 		}
-		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: hint})
+		return c.fail(failure{code: exitUnreachable, msg: fmt.Sprintf("toktape: %v", err), hint: keyHint(err, keyed, hint)})
 	case errors.Is(err, agent.ErrNothingRun):
 		return c.fail(failure{code: exitUsage, msg: "toktape agent: " + err.Error(),
 			hint: "--budget is the run's wall limit and no episode starts after it: raise it, or leave it out"})
 	case errors.Is(err, recorder.ErrAllStreamsFailed):
 		return c.fail(failure{code: exitStreams, msg: fmt.Sprintf("toktape: %v", err),
-			hint: "the server was reachable but answered no episode; it has to serve POST /v1/chat/completions with tools"})
+			hint: keyHint(err, keyed, "the server was reachable but answered no episode; it has to serve POST /v1/chat/completions with tools")})
 	case errors.Is(err, agent.ErrNoSandbox), errors.Is(err, agent.ErrSandboxFailed):
 		return c.fail(failure{code: exitUnavailable, msg: "toktape agent: " + err.Error(),
 			hint: "commands a model writes are never run without a sandbox; see toktape help agent"})
@@ -353,10 +344,7 @@ func runAgentList(c *cli, tasks []*agent.Task, format outputFormat) int {
 		fmt.Fprintf(&b, "%-14s %-12s %-5d %-10d %d s\n", r.ID, r.Family, r.Rung, r.MaxTurns, r.WallS)
 	}
 	fmt.Fprintf(&b, "\n%d tasks, task set revision %s. A higher rung is a harder task.\n", len(rows), agent.TaskRevision)
-	if _, err := io.WriteString(c.stdout, b.String()); err != nil {
-		return c.outputLost(err, "")
-	}
-	return exitOK
+	return c.writeText(b.String())
 }
 
 // runAgentTable compares agent tapes, the first as the baseline.
@@ -390,26 +378,5 @@ func runAgentTable(c *cli, files []string, format outputFormat) int {
 	if format.isJSON() {
 		return c.writeObject(format, tab)
 	}
-	if _, err := io.WriteString(c.stdout, tab.Text()); err != nil {
-		return c.outputLost(err, "")
-	}
-	return exitOK
-}
-
-// writeObject prints one JSON object, indented for json and on one line for
-// jsonl.
-func (c *cli) writeObject(format outputFormat, v any) int {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if format == outputJSON {
-		enc.SetIndent("", "  ")
-	}
-	if err := enc.Encode(v); err != nil {
-		return c.usagef("toktape agent: %v", err)
-	}
-	if _, err := c.stdout.Write(buf.Bytes()); err != nil {
-		return c.outputLost(err, "")
-	}
-	return exitOK
+	return c.writeText(tab.Text())
 }
