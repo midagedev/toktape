@@ -32,14 +32,14 @@ func main() {
 // invocation at once (evalsig, 2026-12-06; plain record added by recgap,
 // 2026-12-06): the verbs that write their result only when the run ends, and
 // whose write is safe to cut — a tape is written to a temporary file and
-// renamed (tape.Write), so an exit in the middle leaves no half tape. eval and
-// a recording that runs plain are those. The terminal UIs are not: they
+// renamed (tape.Write), so an exit in the middle leaves no half tape. eval,
+// agent and a recording that runs plain are those. The terminal UIs are not: they
 // restore the screen on their own way out, and an exit in the middle of that
 // would leave it in the alternate screen. The mode is the one that will run
 // (recordRunsPlain), not the one the arguments ask for.
 func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 	switch verb {
-	case "eval":
+	case "eval", "agent":
 		return true
 	case "record":
 		return recordRunsPlain(args, stdout)
@@ -52,7 +52,7 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 // without one (recsig, 2026-12-06; recgap, 2026-12-06; renamed from
 // hangupStops by recgap2, 2026-12-06, when the name stopped covering the
 // second). The verbs it says yes for keep their finished work when stopped:
-// eval, every recording, and chat (recgap4, 2026-12-06). Every recording, the
+// eval, agent, every recording, and chat (recgap4, 2026-12-06). Every recording, the
 // one on the live screen too (recgap5, 2026-12-06): the screen owns the terminal
 // that just went away, which once read as a reason to leave the hangup alone
 // (its restore has nothing left to restore), and what it cost was the streams
@@ -68,7 +68,7 @@ func secondSignalExits(verb string, args []string, stdout io.Writer) bool {
 // EPIPE on the next write, not as SIGHUP.
 func sessionStops(verb string) bool {
 	switch verb {
-	case "eval", "chat", "record":
+	case "eval", "agent", "chat", "record":
 		return true
 	}
 	return false
@@ -154,7 +154,7 @@ func runMain(stdout, stderr io.Writer, args []string) int {
 // Only stderr is wrapped (recgap2, 2026-12-06). It is the stream a run writes
 // to while it runs — the progress lines — so a break there has a run to stop.
 // stdout is written once, when the run is over: the card, the one JSON object,
-// the eval table. A wrapper on it would cancel a context nothing reads any
+// the eval table, the agent card. A wrapper on it would cancel a context nothing reads any
 // more, and the failed write is already an error in the hands of the code that
 // made it (cli.outputLost reports it, exit 6). The handler is installed for
 // either stream all the same: with SIGPIPE notified a write to fd 1 returns

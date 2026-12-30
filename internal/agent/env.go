@@ -165,15 +165,20 @@ func runBounded(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, onSto
 	}
 }
 
-// DefaultImage is the container image the suite runs in unless --image names
+// DefaultImage is the container image the suite runs in unless --sandbox-image names
 // another: Python 3 and coreutils, which is all a task may use. A run never
 // pulls, so the hint on a refusal says how to get it.
 const DefaultImage = "python:3.12-slim"
 
-// EnvConfig is what the smoke binary's --sandbox, --image and --work-root say.
+// EnvConfig is what --sandbox, --sandbox-image, --python and the smoke
+// binary's --work-root say.
 type EnvConfig struct {
 	Mode  string // "auto" (default), "container" or "userns"
 	Image string
+	// Python is the interpreter the namespace sandboxes run as python3, a name
+	// on the PATH or a path; "" and "python3" are the PATH's own. A container
+	// has its image's.
+	Python string
 	// WorkRoot holds the episodes' directories. It must be under the home
 	// directory: a container tool in a VM (colima, docker desktop) shares only
 	// that. "" means <user cache dir>/toktape/agent.
@@ -248,7 +253,7 @@ func openEnv(ctx context.Context, cfg EnvConfig, m machine) (Env, string, error)
 		return nil, "", fmt.Errorf("%w: %s has no network namespace, so the agent suite needs a container tool (docker or podman) answering: %s",
 			ErrNoSandbox, m.goos, strings.Join(why, "; "))
 	}
-	env, err := openNamespace(ctx, m)
+	env, err := openNamespace(ctx, m, cfg.Python, root)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s; %s", ErrNoSandbox, strings.Join(append(why, "no namespace sandbox"), "; "), err)
 	}
@@ -312,7 +317,7 @@ func workRoot(given string) (string, error) {
 	default:
 		cache, err := os.UserCacheDir()
 		if err != nil {
-			return "", fmt.Errorf("no cache directory for the episode workspaces: %w (pass --work-root)", err)
+			return "", fmt.Errorf("no cache directory for the episode workspaces: %w (set HOME, or pass agentsmoke's --work-root)", err)
 		}
 		given = cache + "/toktape/agent"
 	}

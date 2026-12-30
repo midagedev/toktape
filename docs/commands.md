@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `record` | attach and record a run; the default verb | `toktape --sessions 4 --for 30s` |
 | `chat` | talk to the server; every answer timed, `/exit` saves the tape and prints the card | `toktape chat` |
+| `agent` | give the model coding tasks and tools, score the files it leaves; `--table` compares such runs | `toktape agent --tasks fix,spec` |
 | `card` | re-render a card from a tape | `toktape card <tape> -o png` |
 | `play` | replay a run on the live screen | `toktape play <tape> --speed 4` |
 | `render` | render a run as GIF, mp4, asciicast or PNG frames | `toktape render <tape> --mp4 clip.mp4` |
@@ -75,6 +76,46 @@ stream's first token, and a chord on the card. `--mute` drops it.
 toktape render ~/.toktape/runs/<id>.toktape
 toktape render ~/.toktape/runs/<id>.toktape --mp4 clip.mp4 --cast clip.cast
 ```
+
+## Coding tasks
+
+`toktape agent` measures whether a model finishes small coding tasks, not how
+fast it streams. A task is a directory of files and one instruction. The model
+works on it with four tools (`write_file`, `read_file`, `shell`, `done`) over
+`/v1/chat/completions`, and a checker it never saw then runs on the files it
+left. `toktape agent --list` prints the tasks and their caps.
+
+```sh
+toktape agent --list
+toktape agent --url http://127.0.0.1:8080 --tag q8
+toktape agent --url http://127.0.0.1:8080 --tag q4
+toktape agent --table q8.toktape q4.toktape
+```
+
+**Commands the model writes run only in the sandbox**: a container with no
+network (docker or podman, with the image already pulled), or on Linux a network
+namespace. macOS needs a container. With neither, the suite is refused with exit
+code 4; it never runs bare.
+
+**The score** is the solved episodes over the ones that ran to an end, with the
+Wilson 95 % interval. An episode is one attempt at one task. It counts as solved
+only when the checker passed and the model called `done`; running into a turn,
+wall or token cap counts as not solved. An episode the server or the sandbox
+failed is counted apart as `env` and is in no n. With `--trials` above 1 the
+interval is over the first trials alone, because the trials of one task are not
+independent; requests are at temperature 0, where a server may answer every trial
+the same way.
+
+**`--table`** takes the baseline first. It counts a task as solved when the
+majority of its trials passed, and prints each tape's share and interval, the
+difference, the tasks only one side solved, and McNemar's exact test on those.
+Tapes with different tasks, seeds or thinking modes are refused by name; a
+different token cap or trial count is a note under the table. A task some tape
+has no verdict on is left out of every row and named.
+
+`--budget 2h` starts no episode after two hours and names what it left out. A
+signal keeps the finished episodes in a partial tape and exits 6.
+`-o json` prints one object: the run summary, the list or the table.
 
 ## Images
 

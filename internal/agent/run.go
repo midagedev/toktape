@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -25,6 +26,10 @@ type RunOptions struct {
 	// An episode in flight runs to its own wall cap (so a run may end up to
 	// one cap past the budget). 0 means no budget.
 	Budget time.Duration
+	// MaxConsecutiveEnv ends the run after that many episodes in a row ended
+	// for an env reason (a server that went away, a sandbox that stopped
+	// working): the episodes after them would only say the same. 0 is no limit.
+	MaxConsecutiveEnv int
 	// Progress is called after every episode.
 	Progress func(tape.EvalRecord)
 }
@@ -42,7 +47,10 @@ type RunResult struct {
 	// true when the budget (and not an interrupt) is why.
 	Skipped   []Skip
 	BudgetHit bool
-	Elapsed   time.Duration
+	// Unusable says why the run gave up on its own (MaxConsecutiveEnv); "" on
+	// a run that did not.
+	Unusable string
+	Elapsed  time.Duration
 }
 
 // SkippedByFamily counts the skipped episodes by family.
@@ -86,6 +94,7 @@ func (c *Config) RunBudgeted(ctx context.Context, o RunOptions) (*RunResult, err
 			res.Skipped = append(res.Skipped, Skip{TaskID: it.t.ID, Family: it.t.Family, Trial: it.trial})
 		}
 	}
+	envRow := 0 // env episodes in a row, the last one included
 	for i, it := range queue {
 		if err := ctx.Err(); err != nil {
 			skipFrom(i)
@@ -113,6 +122,15 @@ func (c *Config) RunBudgeted(ctx context.Context, o RunOptions) (*RunResult, err
 		res.Records = append(res.Records, rec)
 		if o.Progress != nil {
 			o.Progress(rec)
+		}
+		if rec.Outcome != tape.OutcomeEnv {
+			envRow = 0
+			continue
+		}
+		if envRow++; o.MaxConsecutiveEnv > 0 && envRow >= o.MaxConsecutiveEnv {
+			res.Unusable = fmt.Sprintf("%d env failures in a row, the server or the sandbox is unusable (last: %s)", envRow, clip(rec.Error, 200))
+			skipFrom(i + 1)
+			return res, nil
 		}
 	}
 	return res, nil

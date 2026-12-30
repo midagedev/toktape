@@ -61,6 +61,9 @@ var verbOutputs = map[string][]outputFormat{
 	"chat":   {outputJSON, outputJSONL, outputMD, outputCSV, outputTSV, outputSQL},
 	"card":   {outputJSON, outputJSONL, outputMD, outputCSV, outputTSV, outputSQL, outputPNG},
 	"log":    {outputJSON, outputJSONL, outputMD, outputCSV, outputTSV, outputSQL},
+	// agent's product is an eval summary, a task list or a table: none of them
+	// is a ledger row.
+	"agent": {outputJSON, outputJSONL},
 	// publish's product is a receipt, not a run: the link, the id and the
 	// delete token. The ledger formats would have to invent a row for
 	// something that is not a measurement, so it takes json alone.

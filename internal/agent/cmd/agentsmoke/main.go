@@ -1,6 +1,8 @@
 // Command agentsmoke runs toktape's agent coding suite once against a server
-// and prints one line per episode and a plain-text summary. It is the smoke
-// of internal/agent before the suite is wired into `toktape eval`.
+// and prints one line per episode and a plain-text summary. `toktape agent` is
+// the suite's command; this one keeps what a developer of the suite needs and
+// the command does not offer: --reference, --summary, a temperature, and caps
+// other than the tasks' own.
 //
 //	agentsmoke --base-url http://127.0.0.1:8080 --model NAME --out agent.tape.json
 //	agentsmoke --base-url ... --model NAME --thinking off --trials 3 --budget 2h

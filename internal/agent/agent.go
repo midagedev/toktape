@@ -54,7 +54,7 @@ func PromptSHA() string {
 }
 
 // Config is how episodes are run. Every field that changes an outcome is a
-// flag of the smoke binary and is recorded.
+// flag of the smoke binary or of `toktape agent` and is recorded.
 type Config struct {
 	BaseURL string // the server, "http://host:port"; /v1/chat/completions is added
 	Model   string
@@ -75,6 +75,11 @@ type Config struct {
 	// MaxTurns and Wall override the task's own caps when above zero.
 	MaxTurns int
 	Wall     time.Duration
+	// RequestTimeout is the wall limit of one turn's request, its retries
+	// included; 0 leaves the episode's wall cap as the only one. A request
+	// that reaches it ends the episode as the wall cap does: a budget outcome,
+	// or an env one when the request had already failed on its own.
+	RequestTimeout time.Duration
 
 	Env      Env
 	WorkRoot string
@@ -404,7 +409,13 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 		}
 		at := time.Now()
 		tt := tape.AgentTurn{Request: body, SentAt: at.Sub(runStart)}
-		raw, err := c.post(ectx, body)
+		rctx, endRequest := ectx, context.CancelFunc(func() {})
+		if c.RequestTimeout > 0 {
+			rctx, endRequest = context.WithTimeout(ectx, c.RequestTimeout)
+		}
+		raw, err := c.post(rctx, body)
+		requestEnded := rctx.Err() != nil // read before endRequest, which ends it too
+		endRequest()
 		tt.Elapsed = time.Since(at)
 		if err != nil {
 			// A context that ended is the reason only for a request it cut
@@ -417,12 +428,12 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 			// the wall it is the server's, an env end naming the failure, as it
 			// is when the retries run out first. The wall is the episode's
 			// budget only for a request in flight when it ended, whose answer it
-			// cut.
+			// cut. The per-request limit reads as the wall does.
 			switch {
 			case ctx.Err() != nil && isRequestCut(err):
 				st.envErr = interruptedPrefix + ctx.Err().Error()
-			case ectx.Err() != nil && isRequestCut(err) && !isRetryCut(err):
-				st.capped = true // the wall cap, in the middle of a request
+			case requestEnded && isRequestCut(err) && !isRetryCut(err):
+				st.capped = true // the wall cap or the request's own limit, in the middle of a request
 			default:
 				st.envErr = "request: " + err.Error()
 			}
@@ -489,7 +500,13 @@ func (c *Config) RunEpisode(ctx context.Context, inst *Instance, trial, index in
 	v := Verdict{}
 	if st.envErr == "" {
 		v, err = judge(ctx, c.Env, dirs, inst)
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
+			// The stop cut the checker off: the episode has no verdict, which is
+			// not the sandbox failing. The run leaves it out like one cut in a
+			// request.
+			f.Env = interruptedPrefix + ctx.Err().Error()
+		case err != nil:
 			f.Env = "checker: " + err.Error()
 		}
 	}

@@ -46,10 +46,10 @@ const (
 const usageText = `toktape — the black-box tape for local LLM serving
 
 Usage:
-  toktape [flags]                 record a run (the default verb)
-  toktape record [flags]          the same, spelled out
+  toktape [record] [flags]        record a run (the default verb)
   toktape chat [flags]            talk to the server, every answer timed and saved
   toktape decide [flags]          time a decision model (POST /v1/systemone)
+  toktape agent [flags]           run a model through coding tasks and score it
   toktape card <tape> [flags]     re-render a card from a run file
   toktape play <tape> [--speed N] [--grid CxR]  replay a run on the live screen
   toktape render [tape] [flags]   render a run as a GIF, mp4, asciicast or frames
@@ -205,6 +205,8 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 		return runEmbed(ctx, c, rest)
 	case "eval":
 		return runEval(ctx, c, rest)
+	case "agent":
+		return runAgent(ctx, c, rest)
 	case "card":
 		return runCard(c, rest)
 	case "play":
@@ -238,7 +240,7 @@ func Run(ctx context.Context, stdout, stderr io.Writer, args []string) int {
 // verbs are the commands Run dispatches on. The root verb is "record", so
 // `toktape` and `toktape --url ...` both record.
 var verbs = map[string]bool{
-	"record": true, "chat": true, "decide": true, "embed": true, "eval": true, "card": true, "play": true, "render": true,
+	"record": true, "chat": true, "decide": true, "embed": true, "eval": true, "agent": true, "card": true, "play": true, "render": true,
 	"ls": true, "log": true, "compare": true, "publish": true, "runs": true, "show": true, "reindex": true, "profile": true, "share": true, "version": true,
 	"check": true,
 }

@@ -34,6 +34,19 @@ const (
 	VariantFloor = "rungs 0-1"
 )
 
+// Metric names of a summary row that a card reads: the medians over every
+// episode that ran (AgentSuiteSummary.MedianTurns is over the passing ones),
+// the episodes the run set out to do, which a stopped run has fewer of, and the
+// turns that got a reply (EvalSummary counts reasoning and cap hits over them),
+// and the per-request wall limit the run had (absent for none).
+const (
+	MetricMedianTurns = "median_turns"
+	MetricMedianCalls = "median_calls"
+	MetricPlanned     = "episodes_planned"
+	MetricTurns       = "turns_answered"
+	MetricRequestCap  = "request_timeout_s"
+)
+
 // RungTable maps a task id to its rung, from the task set. A record's own
 // Metrics["rung"] wins when it has one; this table serves a tape written
 // before the rung existed.
@@ -139,6 +152,7 @@ func summarizeRows(recs []tape.EvalRecord, family string, pins Pins, wilson Wils
 	sums := map[string]float64{}
 	counts := map[string]int{}
 	first, firstOK := 0, 0
+	var turnsAll, callsAll []float64
 	var outPass, outFail []float64
 	var wallPass, wallFail []float64
 	var fracSum float64
@@ -154,10 +168,13 @@ func summarizeRows(recs []tape.EvalRecord, family string, pins Pins, wilson Wils
 		ok := r.Scores[""]
 		row.N++
 		tasks[r.ItemID].ran++
-		out := 0
+		out, calls := 0, 0
 		for _, t := range r.Turns {
 			out += t.CompletionTokens
+			calls += len(t.Calls)
 		}
+		turnsAll = append(turnsAll, float64(len(r.Turns)))
+		callsAll = append(callsAll, float64(calls))
 		if ok {
 			row.Correct++
 			tasks[r.ItemID].passed++
@@ -240,7 +257,8 @@ func summarizeRows(recs []tape.EvalRecord, family string, pins Pins, wilson Wils
 		row.Metrics["checks_fraction_n"] = float64(fracN)
 	}
 	for k, v := range map[string][]float64{"median_out_tokens_pass": outPass, "median_out_tokens_fail": outFail,
-		"median_wall_s_pass": wallPass, "median_wall_s_fail": wallFail} {
+		"median_wall_s_pass": wallPass, "median_wall_s_fail": wallFail,
+		MetricMedianTurns: turnsAll, MetricMedianCalls: callsAll} {
 		if len(v) > 0 {
 			row.Metrics[k] = medianFloat(v)
 		}

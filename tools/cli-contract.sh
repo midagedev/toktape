@@ -147,6 +147,11 @@ row "--ram-gbs 0 -o json"              1 --ram-gbs 0 -o json
 row "card <missing> -o json"           1 card "$work/nope.tape" -o json
 row "log --tsv -o json"                1 log --out "$runs" --tsv -o json
 row "render <missing>"                1 render "$work/nope.tape"
+row "agent --list"                    0 agent --list
+row "agent --trials 0 -o json"        1 agent --trials 0 -o json
+row "agent --tasks <unknown> -o json" 1 agent --tasks nosuch -o json
+row "agent --table <one tape> -o json" 1 agent --table "$work/nope.tape" -o json
+row "agent --url <dead> -o json"      2 agent --url "$dead" --out "$runs" -o json
 
 # exits 3, 4 and 5 (recgap3, 2026-12-06): each needs a condition the rows above
 # cannot make, so each gets it here. A llama-server stub stands in for the
@@ -230,6 +235,10 @@ PATH=/var/empty exec "$TOKTAPE" "\$@"
 WRAP_SH
 chmod +x "$work/no-ffmpeg"
 TOKTAPE="$work/no-ffmpeg" HOME="$work/home" row "render <tape> --mp4, ffmpeg not on PATH" 4 render "$tape" --mp4 "$work/x.mp4"
+
+# 4 unavailable: with no container tool and no unshare on the PATH there is no
+# sandbox, and the agent suite is refused before a request goes out.
+TOKTAPE="$work/no-ffmpeg" HOME="$work/home" row "agent, no sandbox on PATH -o json" 4 agent --url "$ok" --max-tokens 64 --out "$runs" -o json
 
 # 5 publish: the tape is fine and the service it goes to does not answer. --yes
 # answers the first-publish warning, --url names a port nothing listens on.
