@@ -114,6 +114,14 @@ toktape publish ~/.toktape/runs/<id>.toktape --dry-run
 自分のマシンでの実行を頼まれたら、`toktape share` だけで足ります。最新の実行を
 公開し、issue にそのまま貼れる一行を表示します。
 
+速度だけでは、量子化したモデルが正しく答えられるかは分かりません。次の三つのコマンドは、`/v1/chat/completions` を提供するサーバーならどこでもそれを測ります。
+
+- `toktape eval` は決まった問題（KMMLU、MMLU-Pro、HumanEval+、ツール呼び出し）を解かせて採点します。`toktape eval --table a.toktape b.toktape` で同じモデルの複数のファイルを比べられます。
+- `toktape agent` は小さなコーディング課題とツールを与え、モデルが書いたコードをネットワークのないサンドボックスで実行し、解けた数を表示します。
+- `toktape check` は、原因がチャットテンプレートにあるのかモデルにあるのかを見分けます。
+
+詳しくは[コマンド](docs/commands.md#coding-tasks)を参照してください。
+
 ## ドキュメント
 
 詳細ドキュメントは英語です。

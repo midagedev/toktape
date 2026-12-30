@@ -115,10 +115,16 @@ Asked for a run from your machine? `toktape share` publishes the newest one
 and prints a line to paste back into the issue.
 
 Speed says nothing about whether the model still works after a quantisation.
-`toktape agent` gives it small coding tasks and tools, runs what it writes in a
-sandbox with no network, and prints how many it solved with the interval that
-number carries; `toktape agent --table` compares runs task by task. See
-[Commands](docs/commands.md#coding-tasks).
+Three commands measure that, on any server with `/v1/chat/completions`:
+
+- `toktape eval` scores fixed questions (KMMLU, MMLU-Pro, HumanEval+, tool
+  calls). `toktape eval --table a.toktape b.toktape` compares files of one
+  model.
+- `toktape agent` gives small coding tasks and tools, runs what the model writes
+  in a sandbox with no network, and prints how many it solved.
+- `toktape check` tells a broken chat template from a weak model.
+
+See [Commands](docs/commands.md#coding-tasks).
 
 ## Docs
 

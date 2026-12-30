@@ -102,48 +102,36 @@ release:
   # reasonable record and a poor introduction, so the header says what a reader
   # has to know before reading it. Rewrite it per release; it is not a template.
   header: |
-    **The mp4 has sound.** `toktape render --mp4` now writes a stereo
-    soundtrack made from the tape itself, with no sample files. On a slow
-    run each token is a tick you can count. Past about 60 tok/s the ticks
-    become a texture that gets brighter with the rate, and a stall goes
-    quiet. Each stream's first token rings a chime, and the card lands
-    with a chord. The sound sits on the same schedule as the frames, so
-    `--duration`, `--open` and `--prefill-lead` keep it in step with the
-    picture. `--mute` gives the silent clip, for X, where a short silent
-    mp4 loops like a GIF. GIF, cast and frames are unchanged. The hub's
-    Download mp4 is still silent.
+    **toktape now measures answers, not only speed.** Three new commands
+    work with any server that speaks `/v1/chat/completions`, and each
+    run is kept in a tape.
 
-    **Embedding models.** `toktape embed` records an embedding model over
-    `/v1/embeddings`, or llama-server's own `/embedding` with
-    `--api llama`. With no `--inputs` it sends a built-in search set: 20
-    Korean and English documents in 5 topics and 6 queries. The screen
-    shows inputs as they land, vector strips, the queries' top-k and the
-    topic clusters. `toktape play a.tape --against b.tape` and
-    `toktape compare a.tape b.tape` give each input's cosine to the same
-    input in another tape. `publish` and `share` take embedding tapes, and
-    the PNG card has an embedding layout (request p50, recall@1).
-    `render` refuses an embedding tape and points to `toktape card`.
+    **`toktape eval` scores a model on fixed questions.** The suites are
+    KMMLU, MMLU-Pro and HumanEval+ (the default), kogen (Korean writing)
+    and tools (60 tool-calling items, 20 of them in Korean). The card
+    shows the score with its 95 % interval, the tokens an answer cost, and
+    the score a smaller token budget would have given.
+    `toktape eval --table base.toktape b.toktape` puts several files of one
+    model side by side, with McNemar's exact test. `--parallel N` keeps N
+    items in flight. Code a model writes runs only in a sandbox.
 
-    **The hub shows memory.** A run page now prints the card's MEMORY
-    figures (GPU used of total, host RSS). A model larger than its card no
-    longer reads the same as one that fits. Re-indexing fixes runs that
-    are already published.
+    **`toktape agent` gives a model small coding tasks.** There are 28
+    tasks and four tools. A checker the model never sees runs on the files
+    it left, so a task counts only when the work is right.
+    `toktape agent --table` compares runs task by task.
 
-    **A short prompt's prefill is not a figure on the hub.** Under the
-    card's short-prompt floor, the server's prefill rate is mostly fixed
-    per-request cost. The card already said so; the run page, its
-    description and the search now say it too, and quote the probe's own
-    rate instead.
+    **`toktape check` finds a broken chat template.** It asks nine tasks
+    twice, plainly and through one template feature: a system turn, a
+    tool, a JSON schema, thinking on or off. When only the templated case
+    fails, look at the template or the server's parser, not the model.
 
-    **A remote server leaves RIG unknown.** `--url` to another host used
-    to record this machine's CPU, GPUs and memory as the rig. toktape now
-    reads the host only when the server runs here: loopback, this
-    machine's own addresses, or its hostname. Otherwise the rig is
-    unknown, and `--host-label` still applies.
+    **For scripts and agents.** `eval` and `agent` take `-o json`.
+    `--api-key-env NAME` names the variable that holds the server's key,
+    for `eval`, `agent` and `check`. The key goes to the `--url` server
+    alone and is not written to the tape.
 
-    **engines.md** lists every server toktape has been measured on
-    (llama-server, ik_llama.cpp, Ollama, vLLM, ExLlamaV3, Strata) and what
-    the card can say in each mode.
+    **A stopped recording keeps its tape.** Ctrl-C, a dropped ssh session
+    or a closed pipe now saves what was recorded and exits with code 6.
 
   footer: |
     ## Install

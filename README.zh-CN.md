@@ -111,6 +111,14 @@ toktape publish ~/.toktape/runs/<id>.toktape --dry-run
 有人请你提供你机器上的运行结果时，只需 `toktape share`：它发布最新的一次运行，
 并打印一行可以直接贴回 issue 的文字。
 
+速度并不能说明量化后的模型是否仍能正确回答。下面三个命令可以测量这一点，适用于任何提供 `/v1/chat/completions` 的服务器：
+
+- `toktape eval` 让模型回答固定题目（KMMLU、MMLU-Pro、HumanEval+、工具调用）并评分。`toktape eval --table a.toktape b.toktape` 可比较同一模型的多个文件。
+- `toktape agent` 给出小型编程任务和工具，在没有网络的沙箱中运行模型写的代码，并显示解决了多少个。
+- `toktape check` 判断问题出在聊天模板还是模型本身。
+
+详见[命令](docs/commands.md#coding-tasks)。
+
 ## 文档
 
 详细文档为英文。
